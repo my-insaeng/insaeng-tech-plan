@@ -9,7 +9,7 @@
 
 ## Problem statement
 
-Nothing on ash1 can be exposed publicly, because there is no sign-in or access control. Auth is built as a service on the shared service template. It has to serve browser apps on `*.apps.jaewonyang.com`, the Flutter mobile app, CLIs and scripts, and services calling each other. Every service should declare per-route permissions in one ergonomic, consistent way.
+insaeng has no way to authenticate users or authorize what they can do across its apps. Every app that needs to know who is calling, whether it is a browser app on `*.apps.jaewonyang.com`, the Flutter mobile app, a CLI or script, or another service, would otherwise build its own sign-in and permission checks. One shared auth service gives all of them a single identity, and gives every service one consistent way to declare per-route permissions.
 
 ## Goals
 
