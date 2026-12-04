@@ -64,7 +64,11 @@ flowchart LR
 ### Shared config (insaeng-service-config)
 
 - **Repo shape:** a pnpm workspace with three packages, versioned with changesets and published by npm trusted publishing with provenance under the `@insaeng` npm org, which belongs to the owner's npm account. No npm token is stored.
-- **Release flow:** changesets/action opens a Version Packages PR, and merging it publishes. This is the one repo where Actions may create pull requests. CI doesn't run on PRs opened with `GITHUB_TOKEN`, so a GitHub App token is needed before CI checks become required.
+- **Release flow:** changesets/action opens and updates a Version Packages PR, and merging it publishes.
+  - The release job mints a GitHub App token, scoped to contents and pull-requests write, for changesets/action. The job's own `GITHUB_TOKEN` has only `contents: read` and `id-token: write`.
+  - The org setting that lets Actions create pull requests stays off, and no repo is an exception.
+  - PRs opened with the App token trigger workflows, so CI runs on the release PR, and `check` and `workflow-lint` are required on `main`.
+  - `changeset publish` runs `pnpm publish`, which uses npm trusted publishing (OIDC) with provenance. Each package's npm publishing access requires 2FA and disallows tokens.
 - **`@insaeng/tsconfig`:** `base`, `node-service` and `library` presets: strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`.
 - **`@insaeng/eslint-config`:** an `insaeng()` flat-config factory: typescript-eslint `strictTypeChecked` and `stylisticTypeChecked`, Prettier compatibility, and eslint-plugin-boundaries rules: the layer import rules (below), plus `no-unknown-files`. That rejects anything in `src/` outside `domain/`, `data/`, `app/` and `main.ts`, and anything in `domain/<feature>/` other than `entity.ts`, `repo.ts` and `use-case.ts`. In `domain/` it also bans framework and Node I/O imports and the globals `fetch`, `WebSocket` and `EventSource`, including through `globalThis` and `global`.
 - **`ARCHITECTURE.md`:** the canonical description of the layers, the database flow, testing conventions and enforcement.
@@ -123,7 +127,8 @@ flowchart LR
 - **A first-run workflow for bootstrapping, or no reference feature at all:** an explicit one-time script is simpler, and the example is still worth keeping.
 - **DI containers (Awilix, typed-inject, tsyringe, InversifyJS):** they add runtime magic, decorators or an unusual API. Plain function injection is enough.
 - **A bundler (tsdown, esbuild):** it saves only about 10–20 MB on a ~200 MB base image. node-pg-migrate's file loading, pino transports and pg's native path all need workarounds, and it adds a second toolchain next to `tsc`.
-- **Publishing straight from `main`, with each PR bumping its own versions:** no repo-setting exception, but no batched releases. The owner chose the Version Packages PR.
+- **Publishing straight from `main`, with each PR bumping its own versions:** no release PR to manage, but no batched releases. The owner chose the Version Packages PR.
+- **Opening the Version Packages PR with `GITHUB_TOKEN`:** it needs the org setting that lets Actions create pull requests, which stays off, and CI doesn't run on PRs it opens. A GitHub App token avoids both.
 - **node:test instead of Vitest:** it needs extra setup to run TypeScript and has weaker reporting.
 
 ## Ticket breakdown
