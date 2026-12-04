@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | `Draft` |
+| Status | `Accepted` |
 | Repos | my-insaeng/insaeng-service-config, my-insaeng/insaeng-service-template |
 | Created | 2026-12-04 |
 | Updated | 2026-12-04 |
