@@ -15,7 +15,7 @@ Every new TypeScript service re-creates its own tooling, folder layout and datab
 
 - `@insaeng/tsconfig`, `@insaeng/prettier-config` and `@insaeng/eslint-config` are published to npm from insaeng-service-config.
 - A lint step rejects code that breaks the hexagonal layer rules or the folder layout.
-- A GitHub template repo produces a service whose CI passes unchanged. That service has config loading, a Hono server, Postgres with pure-SQL migrations, a `notes` reference feature, a container image, a Helm chart and a release workflow.
+- A GitHub template repo produces a service whose CI passes unchanged. That service has config loading, a Hono server, Postgres with pure-SQL migrations, a `notes` reference feature, a container image and an image release workflow. It ships no Helm chart: the generic chart in insaeng-platform deploys it ([plans/platform/generic-service-chart.md](generic-service-chart.md)).
 - Schema changes are written as SQL, and migrations are generated from it, linted and drift-checked in CI.
 - One canonical `ARCHITECTURE.md` exists, and each service's `CLAUDE.md` points to it.
 - `pnpm bootstrap <name>` turns a fresh repo created from the template into a named service: it renames everything, removes the reference feature, and applies the default repo settings and `main` ruleset.
@@ -58,7 +58,7 @@ flowchart LR
   migrations -- "node-pg-migrate at start" --> pg[(Postgres 18)]
   data --> pg
   template -- "Use this template + pnpm bootstrap" --> services["new service repos"]
-  template -- release --> ghcr[(GHCR image + chart)]
+  template -- release --> ghcr[(GHCR image)]
 ```
 
 ### Shared config (insaeng-service-config)
@@ -100,15 +100,15 @@ flowchart LR
 
 - The `notes` reference feature (create, list, get, delete; delete by the owner only) shows every layer and is replaced when a real service starts.
 - A Dockerfile: multi-stage `node:24-slim`, non-root, with the migrations included.
-- A Helm chart skeleton: Deployment, Service, ServiceAccount, probes, and `envFrom` an existing Secret.
-- A release workflow: on tag `v*`, it publishes a multi-arch image to `ghcr.io/my-insaeng/<repo>` and the chart to `oci://ghcr.io/my-insaeng/charts`.
+- No Helm chart. One generic, versioned chart in insaeng-platform deploys every service image, relying on the runtime contract the template guarantees ([plans/platform/generic-service-chart.md](generic-service-chart.md)).
+- A release workflow: on tag `v*`, it publishes a multi-arch image to `ghcr.io/my-insaeng/<repo>`, and nothing else.
 - Repo docs: a short `ARCHITECTURE.md` linking to the canonical one, a `CLAUDE.md` with the code rules, and a README covering "Use this template" and `pnpm bootstrap`.
 - **`pnpm bootstrap <name>`**, run once after "Use this template":
-  - renames the package, chart and image references;
+  - renames the package, README and image references;
   - deletes the `notes` feature (domain, data, routes, schema, migration, tests) and its wiring in `main.ts`;
   - uses `gh api` to apply the repo settings (squash-only merges, delete branch on merge, secret scanning with push protection, Dependabot security updates, private vulnerability reporting, a read-only Actions token) and the `main` ruleset from `.github/rulesets/main.json` (PR required, CI checks, linear history, no force-push or deletion);
   - then deletes itself.
-- CI: lint, typecheck, test, build, workflow-lint (actionlint and zizmor), db-check, an image smoke test and a chart check.
+- CI: lint, typecheck, test, build, workflow-lint (actionlint and zizmor), db-check and an image smoke test.
 
 ## Alternatives considered
 
@@ -129,6 +129,7 @@ flowchart LR
 - **A bundler (tsdown, esbuild):** it saves only about 10–20 MB on a ~200 MB base image. node-pg-migrate's file loading, pino transports and pg's native path all need workarounds, and it adds a second toolchain next to `tsc`.
 - **Publishing straight from `main`, with each PR bumping its own versions:** no release PR to manage, but no batched releases. The owner chose the Version Packages PR.
 - **Opening the Version Packages PR with `GITHUB_TOKEN`:** it needs the org setting that lets Actions create pull requests, which stays off, and CI doesn't run on PRs it opens. A GitHub App token avoids both.
+- **A Helm chart in each service repo (template PR #24):** every service would fork the same templates, and releases would need a cross-repo token to bump insaeng-platform. The owner chose one generic chart in insaeng-platform instead ([plans/platform/generic-service-chart.md](generic-service-chart.md)).
 - **node:test instead of Vitest:** it needs extra setup to run TypeScript and has weaker reporting.
 
 ## Ticket breakdown
@@ -158,9 +159,9 @@ flowchart LR
 | T21 | service-template | `schema/notes.sql`, its generated migration, and `data/notes/repo.ts` with harness tests | ~200 lines / 5 files | T18, T20 | [service-template#11](https://github.com/my-insaeng/insaeng-service-template/issues/11) |
 | T22 | service-template | `app/http/notes/routes.ts` (OpenAPI routes over the use cases, owner from a placeholder header), wired in `main.ts` | ~250 lines / 3 files | T19, T20, T21 | [service-template#12](https://github.com/my-insaeng/insaeng-service-template/issues/12) |
 | T23 | service-template | Dockerfile, `.dockerignore`, and a CI image smoke test against Postgres | ~120 lines / 3 files | T19 | [service-template#13](https://github.com/my-insaeng/insaeng-service-template/issues/13) |
-| T24 | service-template | Helm chart skeleton with a lint, template and kubeconform CI job | ~200 lines / 7 files | T11 | [service-template#14](https://github.com/my-insaeng/insaeng-service-template/issues/14) |
-| T25 | service-template | Release workflow: multi-arch image and OCI chart to GHCR under `my-insaeng` on tag `v*` | ~100 lines / 1 file | T23, T24 | [service-template#15](https://github.com/my-insaeng/insaeng-service-template/issues/15) |
-| T26 | service-template | `pnpm bootstrap <name>`: rename the package, chart and image references, delete the `notes` feature and its `main.ts` wiring, then delete itself; tested on a temp copy of the repo | ~250 lines / 4 files | T13, T22, T25 | [service-template#16](https://github.com/my-insaeng/insaeng-service-template/issues/16) |
+| T24 | service-template | Dropped: the chart moves to insaeng-platform as one generic chart, T2–T4 of [plans/platform/generic-service-chart.md](generic-service-chart.md) | — | — | [service-template#14](https://github.com/my-insaeng/insaeng-service-template/issues/14) (closed, not planned) |
+| T25 | service-template | Release workflow: multi-arch image to GHCR under `my-insaeng` on tag `v*`, with no chart | ~80 lines / 1 file | T23 | [service-template#15](https://github.com/my-insaeng/insaeng-service-template/issues/15) |
+| T26 | service-template | `pnpm bootstrap <name>`: rename the package, README and image references, delete the `notes` feature and its `main.ts` wiring, then delete itself; tested on a temp copy of the repo | ~250 lines / 4 files | T13, T22, T25 | [service-template#16](https://github.com/my-insaeng/insaeng-service-template/issues/16) |
 | T27 | service-template | Bootstrap repo settings: `.github/rulesets/main.json` and a step that applies it plus the default repo settings with `gh api`; tested against recorded API calls | ~200 lines / 4 files | T12, T26 | [service-template#17](https://github.com/my-insaeng/insaeng-service-template/issues/17) |
 
 ## Open questions
