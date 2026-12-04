@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | `Draft` |
+| Status | `Accepted` |
 | Repos | my-insaeng/insaeng-auth-service (new), my-insaeng/insaeng-service-config, my-insaeng/insaeng-service-template, my-insaeng/insaeng-platform |
 | Created | 2026-12-04 |
 | Updated | 2026-12-04 |
