@@ -13,21 +13,19 @@ insaeng has no way to authenticate users or authorize what they can do across it
 
 ## Goals
 
-- `https://auth.apps.jaewonyang.com` signs in any Google account. The owner becomes admin on first sign-in, and nobody gets app access without a grant, admins included.
-- Every app verifies one token format: a 5-minute EdDSA JWT access token ([RFC 9068](https://www.rfc-editor.org/rfc/rfc9068)) whose `aud` is that app, checked against auth's JWKS.
-- Browser requests through the shared Traefik gate, the mobile app (code + PKCE), a CLI (device code) and a service (client credentials with `private_key_jwt`) each obtain that token and reach a test app.
-- An app registers by adding an `App` resource to its `apps/<service>/` folder in insaeng-platform. A calling service registers with a `Client` resource that holds only a public key.
-- A route declares its permission as an OpenAPI `security` scope, and `@insaeng/auth` checks it with Cedar policies kept in the app's repo. Routes are denied by default.
-- A ban, sign-out or revoked grant takes effect on the next request through the gate, and on a bearer token within 5 minutes.
+- A person signs in once with their Google account and is recognized by every insaeng app.
+- Nobody can use an app until they are granted access to it, and the owner manages accounts and grants.
+- Browser apps, the mobile app, CLIs and scripts, and services calling each other can all authenticate.
+- Each service declares what a caller may do on each route in one consistent way, and anything undeclared is denied.
+- Registering a new app or service with auth is a small, reviewed change next to its deployment.
+- Removing someone's access takes effect within minutes.
 
 ## Non-goals
 
-- Sign-in UI in the Flutter app, a CLI binary, or moving the agent harness onto auth. Each adopts auth in its own plan, and this plan proves the flows with scripts.
-- Identity providers other than Google, passkeys and MFA.
-- Personal API keys. Scripts use a CLI login's refresh token.
-- Kubernetes workload identity for services (see Open questions).
-- Immediate revocation of bearer tokens (an `authz_version` claim or per-request introspection).
-- A hosted IdP or a second identity system.
+- Adding sign-in to specific clients, such as the mobile app, a CLI or the agent harness. Each does that in its own plan.
+- Sign-in methods other than Google, such as passwords, passkeys or MFA.
+- Instant revocation for every client.
+- Long-lived personal API keys.
 
 ## Design
 
