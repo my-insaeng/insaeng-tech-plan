@@ -63,7 +63,7 @@ flowchart LR
 
 ### Shared config (insaeng-service-config)
 
-- **Repo shape:** a pnpm workspace with three packages, versioned with changesets and published by npm trusted publishing with provenance. No npm token is stored.
+- **Repo shape:** a pnpm workspace with three packages, versioned with changesets and published by npm trusted publishing with provenance under the `@insaeng` npm org, which belongs to the owner's npm account. No npm token is stored.
 - **`@insaeng/tsconfig`:** `base`, `node-service` and `library` presets: strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`.
 - **`@insaeng/eslint-config`:** an `insaeng()` flat-config factory: typescript-eslint `strictTypeChecked` and `stylisticTypeChecked`, Prettier compatibility, and eslint-plugin-boundaries rules: the layer import rules (below), plus `no-unknown-files`. That rejects anything in `src/` outside `domain/`, `data/`, `app/` and `main.ts`, and anything in `domain/<feature>/` other than `entity.ts`, `repo.ts` and `use-case.ts`.
 - **`ARCHITECTURE.md`:** the canonical description of the layers, the database flow, testing conventions and enforcement.
@@ -78,7 +78,8 @@ flowchart LR
 - **`app/`:** `config.ts` loads config with zod. `http/server.ts` builds the Hono app with OpenAPI, `/healthz`, `/readyz` and problem+json errors. `http/<feature>/routes.ts` maps HTTP to use cases.
 - **`main.ts`:** the composition root and the only file that imports `data/`. It builds the adapters, passes them into the use cases, and passes the use cases into `app/`. Wiring uses plain function injection: each use case is a factory taking a typed `deps` object. There is no DI container.
 - **Import rules:** domain → domain, data → domain, app → domain only, and main → everything. They are enforced in `pnpm lint`.
-- **Tests:** they live in `tests/`. Domain tests use in-memory port fakes, and `data/` tests use a Testcontainers Postgres 18.
+- **Tests:** they live in `tests/` and run on Vitest. Domain tests use in-memory port fakes, and `data/` tests use a Testcontainers Postgres 18.
+- **Build and run:** `tsc` builds to `dist/`, which the image runs with `node dist/main.js`; `pnpm dev` uses `tsx watch`. Logs are structured JSON from pino.
 
 ### Database
 
@@ -117,39 +118,41 @@ flowchart LR
 - **Org rulesets, the Settings app, or Terraform for repo settings:** heavier than needed for now. The bootstrap script applies the settings once.
 - **A first-run workflow for bootstrapping, or no reference feature at all:** an explicit one-time script is simpler, and the example is still worth keeping.
 - **DI containers (Awilix, typed-inject, tsyringe, InversifyJS):** they add runtime magic, decorators or an unusual API. Plain function injection is enough.
+- **A bundler (tsdown, esbuild):** it saves only about 10–20 MB on a ~200 MB base image. node-pg-migrate's file loading, pino transports and pg's native path all need workarounds, and it adds a second toolchain next to `tsc`.
+- **node:test instead of Vitest:** it needs extra setup to run TypeScript and has weaker reporting.
 
 ## Ticket breakdown
 
 | Ticket | Repo | Scope | Size | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| T1 | org | Create `insaeng-service-config` and `insaeng-service-template` (public; the latter as a template repository) | no code | — | |
-| T2 | service-config | Scaffold the pnpm workspace: root scripts, `pnpm-workspace.yaml`, `.gitignore`, `.gitattributes` (lockfile marked generated), `.prettierrc` | ~80 lines / 6 files | T1 | |
-| T3 | service-config | CI (lint, typecheck, test, build, workflow-lint) and Dependabot | ~150 lines / 2 files | T2 | |
-| T4 | service-config | `CLAUDE.md`: no comments, exact pins, changesets required | ~40 lines / 1 file | T2 | |
-| T5 | service-config | `@insaeng/tsconfig` presets with compile tests against fixtures | ~150 lines / 7 files | T2 | |
-| T6 | service-config | `@insaeng/prettier-config`, also used by the repo itself | ~60 lines / 4 files | T2 | |
-| T7 | service-config | `@insaeng/eslint-config` base factory (strict type-checked, Prettier compatibility) with ESLint API tests | ~200 lines / 6 files | T2 | |
-| T8 | service-config | Boundaries rules: layer imports (app → domain only, data → domain, main → all), `no-unknown-files` for the allowed `src/` folders and the fixed domain files, and framework imports banned in `domain/`, with fixture tests | ~280 lines / 8 files | T7 | |
-| T9 | service-config | Canonical `ARCHITECTURE.md` and a README link | ~200 lines / 2 files | T8 | |
-| T10 | service-config | Changesets release workflow with npm trusted publishing and provenance, plus package `publishConfig` | ~120 lines / 6 files | T5, T6, T8 | |
-| T11 | service-template | Scaffold the single-package service on the published `@insaeng/*` configs, with a placeholder `main.ts` and test | ~150 lines / 8 files | T1, T10 | |
-| T12 | service-template | CI (lint, typecheck, test, build, workflow-lint) and Dependabot grouping `@insaeng/*` | ~150 lines / 2 files | T11 | |
-| T13 | service-template | `CLAUDE.md`, a short `ARCHITECTURE.md` linking the canonical one, and the README's "Use this template" steps | ~120 lines / 3 files | T9, T11 | |
-| T14 | service-template | `app/config.ts`: zod config loading with tests | ~100 lines / 2 files | T11 | |
-| T15 | service-template | `app/http/server.ts` and `serve.ts`: Hono with OpenAPI, `/healthz`, `/readyz`, problem+json, logging, start and stop | ~250 lines / 4 files | T14 | |
-| T16 | service-template | Postgres test harness: Testcontainers PG 18 and `freshDatabase()` | ~120 lines / 3 files | T11 | |
-| T17 | service-template | `data/db/client.ts` (Pool, zod-parsed query) and `migrate.ts` (node-pg-migrate, waiting lock), with concurrency and order tests | ~220 lines / 6 files | T16 | |
-| T18 | service-template | `pnpm db:diff` and `db:check` with pinned pgschema, Squawk lint, and a CI drift job | ~280 lines / 7 files | T17 | |
-| T19 | service-template | `main.ts` composition root (function injection): config, pool, migrate, app, serve, graceful shutdown | ~150 lines / 2 files | T15, T17 | |
-| T20 | service-template | `domain/notes/{entity,repo,use-case}.ts` with an in-memory repo fake and tests | ~250 lines / 6 files | T11 | |
-| T21 | service-template | `schema/notes.sql`, its generated migration, and `data/notes/repo.ts` with harness tests | ~200 lines / 5 files | T18, T20 | |
-| T22 | service-template | `app/http/notes/routes.ts` (OpenAPI routes over the use cases, owner from a placeholder header), wired in `main.ts` | ~250 lines / 3 files | T19, T20, T21 | |
-| T23 | service-template | Dockerfile, `.dockerignore`, and a CI image smoke test against Postgres | ~120 lines / 3 files | T19 | |
-| T24 | service-template | Helm chart skeleton with a lint, template and kubeconform CI job | ~200 lines / 7 files | T11 | |
-| T25 | service-template | Release workflow: multi-arch image and OCI chart to GHCR under `my-insaeng` on tag `v*` | ~100 lines / 1 file | T23, T24 | |
-| T26 | service-template | `pnpm bootstrap <name>`: rename the package, chart and image references, delete the `notes` feature and its `main.ts` wiring, then delete itself; tested on a temp copy of the repo | ~250 lines / 4 files | T13, T22, T25 | |
-| T27 | service-template | Bootstrap repo settings: `.github/rulesets/main.json` and a step that applies it plus the default repo settings with `gh api`; tested against recorded API calls | ~200 lines / 4 files | T12, T26 | |
+| T1 | org | Create `insaeng-service-config` and `insaeng-service-template` (public; the latter as a template repository) | no code | — | done, no issue |
+| T2 | service-config | Scaffold the pnpm workspace: root scripts, `pnpm-workspace.yaml`, `.gitignore`, `.gitattributes` (lockfile marked generated), `.prettierrc` | ~80 lines / 6 files | T1 | [service-config#1](https://github.com/my-insaeng/insaeng-service-config/issues/1) |
+| T3 | service-config | CI (lint, typecheck, test, build, workflow-lint) and Dependabot | ~150 lines / 2 files | T2 | [service-config#2](https://github.com/my-insaeng/insaeng-service-config/issues/2) |
+| T4 | service-config | `CLAUDE.md`: no comments, exact pins, changesets required | ~40 lines / 1 file | T2 | [service-config#3](https://github.com/my-insaeng/insaeng-service-config/issues/3) |
+| T5 | service-config | `@insaeng/tsconfig` presets with compile tests against fixtures | ~150 lines / 7 files | T2 | [service-config#4](https://github.com/my-insaeng/insaeng-service-config/issues/4) |
+| T6 | service-config | `@insaeng/prettier-config`, also used by the repo itself | ~60 lines / 4 files | T2 | [service-config#5](https://github.com/my-insaeng/insaeng-service-config/issues/5) |
+| T7 | service-config | `@insaeng/eslint-config` base factory (strict type-checked, Prettier compatibility) with ESLint API tests | ~200 lines / 6 files | T2 | [service-config#6](https://github.com/my-insaeng/insaeng-service-config/issues/6) |
+| T8 | service-config | Boundaries rules: layer imports (app → domain only, data → domain, main → all), `no-unknown-files` for the allowed `src/` folders and the fixed domain files, and framework imports banned in `domain/`, with fixture tests | ~280 lines / 8 files | T7 | [service-config#7](https://github.com/my-insaeng/insaeng-service-config/issues/7) |
+| T9 | service-config | Canonical `ARCHITECTURE.md` and a README link | ~200 lines / 2 files | T8 | [service-config#8](https://github.com/my-insaeng/insaeng-service-config/issues/8) |
+| T10 | service-config | Changesets release workflow with npm trusted publishing and provenance, plus package `publishConfig` | ~120 lines / 6 files | T5, T6, T8 | [service-config#9](https://github.com/my-insaeng/insaeng-service-config/issues/9) |
+| T11 | service-template | Scaffold the single-package service on the published `@insaeng/*` configs, with a placeholder `main.ts` and test | ~150 lines / 8 files | T1, T10 | [service-template#1](https://github.com/my-insaeng/insaeng-service-template/issues/1) |
+| T12 | service-template | CI (lint, typecheck, test, build, workflow-lint) and Dependabot grouping `@insaeng/*` | ~150 lines / 2 files | T11 | [service-template#2](https://github.com/my-insaeng/insaeng-service-template/issues/2) |
+| T13 | service-template | `CLAUDE.md`, a short `ARCHITECTURE.md` linking the canonical one, and the README's "Use this template" steps | ~120 lines / 3 files | T9, T11 | [service-template#3](https://github.com/my-insaeng/insaeng-service-template/issues/3) |
+| T14 | service-template | `app/config.ts`: zod config loading with tests | ~100 lines / 2 files | T11 | [service-template#4](https://github.com/my-insaeng/insaeng-service-template/issues/4) |
+| T15 | service-template | `app/http/server.ts` and `serve.ts`: Hono with OpenAPI, `/healthz`, `/readyz`, problem+json, logging, start and stop | ~250 lines / 4 files | T14 | [service-template#5](https://github.com/my-insaeng/insaeng-service-template/issues/5) |
+| T16 | service-template | Postgres test harness: Testcontainers PG 18 and `freshDatabase()` | ~120 lines / 3 files | T11 | [service-template#6](https://github.com/my-insaeng/insaeng-service-template/issues/6) |
+| T17 | service-template | `data/db/client.ts` (Pool, zod-parsed query) and `migrate.ts` (node-pg-migrate, waiting lock), with concurrency and order tests | ~220 lines / 6 files | T16 | [service-template#7](https://github.com/my-insaeng/insaeng-service-template/issues/7) |
+| T18 | service-template | `pnpm db:diff` and `db:check` with pinned pgschema, Squawk lint, and a CI drift job | ~280 lines / 7 files | T17 | [service-template#8](https://github.com/my-insaeng/insaeng-service-template/issues/8) |
+| T19 | service-template | `main.ts` composition root (function injection): config, pool, migrate, app, serve, graceful shutdown | ~150 lines / 2 files | T15, T17 | [service-template#9](https://github.com/my-insaeng/insaeng-service-template/issues/9) |
+| T20 | service-template | `domain/notes/{entity,repo,use-case}.ts` with an in-memory repo fake and tests | ~250 lines / 6 files | T11 | [service-template#10](https://github.com/my-insaeng/insaeng-service-template/issues/10) |
+| T21 | service-template | `schema/notes.sql`, its generated migration, and `data/notes/repo.ts` with harness tests | ~200 lines / 5 files | T18, T20 | [service-template#11](https://github.com/my-insaeng/insaeng-service-template/issues/11) |
+| T22 | service-template | `app/http/notes/routes.ts` (OpenAPI routes over the use cases, owner from a placeholder header), wired in `main.ts` | ~250 lines / 3 files | T19, T20, T21 | [service-template#12](https://github.com/my-insaeng/insaeng-service-template/issues/12) |
+| T23 | service-template | Dockerfile, `.dockerignore`, and a CI image smoke test against Postgres | ~120 lines / 3 files | T19 | [service-template#13](https://github.com/my-insaeng/insaeng-service-template/issues/13) |
+| T24 | service-template | Helm chart skeleton with a lint, template and kubeconform CI job | ~200 lines / 7 files | T11 | [service-template#14](https://github.com/my-insaeng/insaeng-service-template/issues/14) |
+| T25 | service-template | Release workflow: multi-arch image and OCI chart to GHCR under `my-insaeng` on tag `v*` | ~100 lines / 1 file | T23, T24 | [service-template#15](https://github.com/my-insaeng/insaeng-service-template/issues/15) |
+| T26 | service-template | `pnpm bootstrap <name>`: rename the package, chart and image references, delete the `notes` feature and its `main.ts` wiring, then delete itself; tested on a temp copy of the repo | ~250 lines / 4 files | T13, T22, T25 | [service-template#16](https://github.com/my-insaeng/insaeng-service-template/issues/16) |
+| T27 | service-template | Bootstrap repo settings: `.github/rulesets/main.json` and a step that applies it plus the default repo settings with `gh api`; tested against recorded API calls | ~200 lines / 4 files | T12, T26 | [service-template#17](https://github.com/my-insaeng/insaeng-service-template/issues/17) |
 
 ## Open questions
 
-- Whether the `@insaeng` npm org is created under the owner's npm account or a shared one. Owner.
+None
