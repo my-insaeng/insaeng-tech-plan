@@ -44,7 +44,7 @@ flowchart LR
     main["src/main.ts<br/>composition root"]
     app["app/<br/>config, http routes"]
     domain["domain/feature/<br/>entity, repo, use-case"]
-    data["data/<br/>db client, migrate, repos"]
+    data["data/<br/>sources (db client, migrate), repo adapters"]
     schema["schema/*.sql"]
     migrations["migrations/*.sql"]
   end
@@ -65,7 +65,7 @@ flowchart LR
 
 - **Repo shape:** a pnpm workspace with three packages, versioned with changesets and published by npm trusted publishing with provenance under the `@insaeng` npm org, which belongs to the owner's npm account. No npm token is stored.
 - **`@insaeng/tsconfig`:** `base`, `node-service` and `library` presets: strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`.
-- **`@insaeng/eslint-config`:** an `insaeng()` flat-config factory: typescript-eslint `strictTypeChecked` and `stylisticTypeChecked`, Prettier compatibility, and eslint-plugin-boundaries rules: the layer import rules (below), plus `no-unknown-files`. That rejects anything in `src/` outside `domain/`, `data/`, `app/` and `main.ts`, and anything in `domain/<feature>/` other than `entity.ts`, `repo.ts` and `use-case.ts`.
+- **`@insaeng/eslint-config`:** an `insaeng()` flat-config factory: typescript-eslint `strictTypeChecked` and `stylisticTypeChecked`, Prettier compatibility, and eslint-plugin-boundaries rules: the layer import rules (below), plus `no-unknown-files`. That rejects anything in `src/` outside `domain/`, `data/`, `app/` and `main.ts`, and anything in `domain/<feature>/` other than `entity.ts`, `repo.ts` and `use-case.ts`. In `domain/` it also bans framework and Node I/O imports and the globals `fetch`, `WebSocket` and `EventSource`, including through `globalThis` and `global`.
 - **`ARCHITECTURE.md`:** the canonical description of the layers, the database flow, testing conventions and enforcement.
 
 ### Service layout
@@ -74,10 +74,12 @@ flowchart LR
   - `entity.ts`: types and rules.
   - `repo.ts`: the port interface.
   - `use-case.ts`: orchestration over the port.
-- **`data/`:** adapters. `db/client.ts` is a `pg` Pool with zod-parsed rows, `db/migrate.ts` runs migrations, and `<feature>/repo.ts` implements the domain port.
+- **`data/`:** adapters, in two kinds.
+  - Data sources in `sources/<system>/`, one per external system such as Postgres or a third-party API. A source owns the connection and raw calls, parses with zod, and returns rows or response shapes, not domain types. Postgres is `sources/db/client.ts` (a `pg` Pool with zod-parsed rows) and `sources/db/migrate.ts` (runs migrations).
+  - Repo adapters in `<feature>/repo.ts`. Each implements the feature's port, chooses which sources to use, and maps to entities.
 - **`app/`:** `config.ts` loads config with zod. `http/server.ts` builds the Hono app with OpenAPI, `/healthz`, `/readyz` and problem+json errors. `http/<feature>/routes.ts` maps HTTP to use cases.
-- **`main.ts`:** the composition root and the only file that imports `data/`. It builds the adapters, passes them into the use cases, and passes the use cases into `app/`. Wiring uses plain function injection: each use case is a factory taking a typed `deps` object. There is no DI container.
-- **Import rules:** domain → domain, data → domain, app → domain only, and main → everything. They are enforced in `pnpm lint`.
+- **`main.ts`:** the composition root and the only file outside `data/` that imports it. It builds the data sources, runs the migrations, passes the sources into the repo adapters, the adapters into the use cases, and the use cases into `app/`. Wiring uses plain function injection: each use case is a factory taking a typed `deps` object. There is no DI container.
+- **Import rules:** domain → domain, data → domain, app → domain, and main → everything, plus imports within `data/` and within `app/`. They are enforced in `pnpm lint`.
 - **Tests:** they live in `tests/` and run on Vitest. Domain tests use in-memory port fakes, and `data/` tests use a Testcontainers Postgres 18.
 - **Build and run:** `tsc` builds to `dist/`, which the image runs with `node dist/main.js`; `pnpm dev` uses `tsx watch`. Logs are structured JSON from pino.
 
@@ -87,7 +89,7 @@ flowchart LR
 - **Generating migrations:** `pnpm db:diff --name <change>` applies the existing migrations to a throwaway Postgres 18. It then runs pgschema v1.15.0 (pinned binary, checked by sha256) to write `migrations/<timestamp>_<name>.sql`, which is reviewed like hand-written SQL.
 - **Applying migrations:** node-pg-migrate 9 applies the plain SQL files at start, with `advisoryLockMode: wait` and `checkOrder`.
 - **Checks:** Squawk lints `migrations/*.sql`. `pnpm db:check` fails in CI when `schema/` and the migrations disagree.
-- **Queries:** written by hand in SQL in `data/` repos, with zod parsing each row.
+- **Queries:** written by hand in SQL through the db source, called from repo adapters, with zod parsing each row.
 
 ### Template delivery
 
@@ -112,6 +114,7 @@ flowchart LR
 - **A hand-rolled applier with checksums, or dbmate:** node-pg-migrate was kept, as an already-known applier with a waiting advisory lock.
 - **pgtyped or Kysely for queries:** they add codegen or a query builder. Plain `pg` with zod is enough for v1.
 - **Feature-first folders, or layered folders without the hexagonal rules:** harder to lint, or features end up scattered.
+- **A flat `data/db/` alongside the repos:** replaced by `data/sources/<system>/`, so each external system gets its own source.
 - **dependency-cruiser for layer rules:** an extra tool. ESLint boundaries ship inside the shared config instead.
 - **A template-only setup with no shared config packages:** every service's config would drift.
 - **A `check-layout` CLI and a test-mirror rule:** the ESLint boundaries rules already cover the folder layout, and mirroring tests isn't worth a package.
@@ -132,7 +135,7 @@ flowchart LR
 | T5 | service-config | `@insaeng/tsconfig` presets with compile tests against fixtures | ~150 lines / 7 files | T2 | [service-config#4](https://github.com/my-insaeng/insaeng-service-config/issues/4) |
 | T6 | service-config | `@insaeng/prettier-config`, also used by the repo itself | ~60 lines / 4 files | T2 | [service-config#5](https://github.com/my-insaeng/insaeng-service-config/issues/5) |
 | T7 | service-config | `@insaeng/eslint-config` base factory (strict type-checked, Prettier compatibility) with ESLint API tests | ~200 lines / 6 files | T2 | [service-config#6](https://github.com/my-insaeng/insaeng-service-config/issues/6) |
-| T8 | service-config | Boundaries rules: layer imports (app → domain only, data → domain, main → all), `no-unknown-files` for the allowed `src/` folders and the fixed domain files, and framework imports banned in `domain/`, with fixture tests | ~280 lines / 8 files | T7 | [service-config#7](https://github.com/my-insaeng/insaeng-service-config/issues/7) |
+| T8 | service-config | Boundaries rules: layer imports (domain → domain, data → domain and data, app → domain and app, main → all), `no-unknown-files` for the allowed `src/` folders and the fixed domain files, and framework imports banned in `domain/`, with fixture tests | ~280 lines / 8 files | T7 | [service-config#7](https://github.com/my-insaeng/insaeng-service-config/issues/7) |
 | T9 | service-config | Canonical `ARCHITECTURE.md` and a README link | ~200 lines / 2 files | T8 | [service-config#8](https://github.com/my-insaeng/insaeng-service-config/issues/8) |
 | T10 | service-config | Changesets release workflow with npm trusted publishing and provenance, plus package `publishConfig` | ~120 lines / 6 files | T5, T6, T8 | [service-config#9](https://github.com/my-insaeng/insaeng-service-config/issues/9) |
 | T11 | service-template | Scaffold the single-package service on the published `@insaeng/*` configs, with a placeholder `main.ts` and test | ~150 lines / 8 files | T1, T10 | [service-template#1](https://github.com/my-insaeng/insaeng-service-template/issues/1) |
@@ -141,7 +144,7 @@ flowchart LR
 | T14 | service-template | `app/config.ts`: zod config loading with tests | ~100 lines / 2 files | T11 | [service-template#4](https://github.com/my-insaeng/insaeng-service-template/issues/4) |
 | T15 | service-template | `app/http/server.ts` and `serve.ts`: Hono with OpenAPI, `/healthz`, `/readyz`, problem+json, logging, start and stop | ~250 lines / 4 files | T14 | [service-template#5](https://github.com/my-insaeng/insaeng-service-template/issues/5) |
 | T16 | service-template | Postgres test harness: Testcontainers PG 18 and `freshDatabase()` | ~120 lines / 3 files | T11 | [service-template#6](https://github.com/my-insaeng/insaeng-service-template/issues/6) |
-| T17 | service-template | `data/db/client.ts` (Pool, zod-parsed query) and `migrate.ts` (node-pg-migrate, waiting lock), with concurrency and order tests | ~220 lines / 6 files | T16 | [service-template#7](https://github.com/my-insaeng/insaeng-service-template/issues/7) |
+| T17 | service-template | `data/sources/db/client.ts` (Pool, zod-parsed query) and `migrate.ts` (node-pg-migrate, waiting lock), with concurrency and order tests | ~220 lines / 6 files | T16 | [service-template#7](https://github.com/my-insaeng/insaeng-service-template/issues/7) |
 | T18 | service-template | `pnpm db:diff` and `db:check` with pinned pgschema, Squawk lint, and a CI drift job | ~280 lines / 7 files | T17 | [service-template#8](https://github.com/my-insaeng/insaeng-service-template/issues/8) |
 | T19 | service-template | `main.ts` composition root (function injection): config, pool, migrate, app, serve, graceful shutdown | ~150 lines / 2 files | T15, T17 | [service-template#9](https://github.com/my-insaeng/insaeng-service-template/issues/9) |
 | T20 | service-template | `domain/notes/{entity,repo,use-case}.ts` with an in-memory repo fake and tests | ~250 lines / 6 files | T11 | [service-template#10](https://github.com/my-insaeng/insaeng-service-template/issues/10) |
