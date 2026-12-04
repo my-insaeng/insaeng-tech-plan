@@ -64,6 +64,7 @@ flowchart LR
 ### Shared config (insaeng-service-config)
 
 - **Repo shape:** a pnpm workspace with three packages, versioned with changesets and published by npm trusted publishing with provenance under the `@insaeng` npm org, which belongs to the owner's npm account. No npm token is stored.
+- **Release flow:** changesets/action opens a Version Packages PR, and merging it publishes. This is the one repo where Actions may create pull requests. CI doesn't run on PRs opened with `GITHUB_TOKEN`, so a GitHub App token is needed before CI checks become required.
 - **`@insaeng/tsconfig`:** `base`, `node-service` and `library` presets: strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`.
 - **`@insaeng/eslint-config`:** an `insaeng()` flat-config factory: typescript-eslint `strictTypeChecked` and `stylisticTypeChecked`, Prettier compatibility, and eslint-plugin-boundaries rules: the layer import rules (below), plus `no-unknown-files`. That rejects anything in `src/` outside `domain/`, `data/`, `app/` and `main.ts`, and anything in `domain/<feature>/` other than `entity.ts`, `repo.ts` and `use-case.ts`.
 - **`ARCHITECTURE.md`:** the canonical description of the layers, the database flow, testing conventions and enforcement.
@@ -119,6 +120,7 @@ flowchart LR
 - **A first-run workflow for bootstrapping, or no reference feature at all:** an explicit one-time script is simpler, and the example is still worth keeping.
 - **DI containers (Awilix, typed-inject, tsyringe, InversifyJS):** they add runtime magic, decorators or an unusual API. Plain function injection is enough.
 - **A bundler (tsdown, esbuild):** it saves only about 10–20 MB on a ~200 MB base image. node-pg-migrate's file loading, pino transports and pg's native path all need workarounds, and it adds a second toolchain next to `tsc`.
+- **Publishing straight from `main`, with each PR bumping its own versions:** no repo-setting exception, but no batched releases. The owner chose the Version Packages PR.
 - **node:test instead of Vitest:** it needs extra setup to run TypeScript and has weaker reporting.
 
 ## Ticket breakdown
