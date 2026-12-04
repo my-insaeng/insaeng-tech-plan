@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | Status | `Draft` |
-| Repos | my-insaeng/insaeng-platform, my-insaeng/insaeng-service-config |
+| Repos | my-insaeng/insaeng-platform |
 | Created | 2026-12-04 |
 | Updated | 2026-12-04 |
 
@@ -17,13 +17,15 @@
 - Merging a chart version bump publishes `oci://ghcr.io/my-insaeng/charts/service:<version>`, and a published version is never overwritten.
 - A service is deployed by adding `apps/<service>/` and one Flux Kustomization in insaeng-platform, with nothing in the service repo but its image.
 - A new `v*` image in GHCR reaches the cluster through a Flux commit to insaeng-platform, with no token in any service repo.
-- The runtime contract is written once, and the chart's defaults match it.
+- The runtime contract is written once, in the chart README, and the chart's defaults match it.
 
 ## Non-goals
 
 - Routes (Ingress, IngressRoute, HTTPRoute), PDBs, NetworkPolicies, autoscaling, workers or CronJobs in the first chart version.
 - Per-environment overlays. There is one cluster, `ash1`.
 - Moving existing infrastructure (Traefik, cert-manager, OpenShell) onto the chart.
+- An example deployment in the cluster. The first real service adds the first `apps/` entry.
+- Signing service images. Nothing in the cluster would verify them without an admission controller.
 - Removing the chart files from the template. It never merged one ([insaeng-service-template#14](https://github.com/my-insaeng/insaeng-service-template/issues/14) is closed as not planned).
 
 ## Design
@@ -65,7 +67,7 @@ Every image built from the template guarantees these, and the chart relies on th
 - All configuration comes from environment variables, loaded from one Secret.
 - It logs JSON to stdout, runs its migrations at start under a waiting advisory lock, and shuts down cleanly on `SIGTERM`.
 
-The contract lives in a "Runtime contract" section of the canonical `ARCHITECTURE.md` in insaeng-service-config. Every service's `CLAUDE.md` already links there, and the template has no `ARCHITECTURE.md` of its own. The chart README links to that section. Changing the contract means changing that section and releasing a new major chart version.
+The contract lives in the chart README in insaeng-platform, next to the templates that rely on it. Changing it means changing the README and releasing a new major chart version.
 
 ### Chart (`insaeng-platform/charts/service/`)
 
@@ -79,11 +81,13 @@ The contract lives in a "Runtime contract" section of the canonical `ARCHITECTUR
 - **Opinionated:** a feature is added only when a second service needs it. Until then, a service-specific object (an IngressRoute, say) is a plain manifest in `apps/<service>/`. Adding a feature is a minor version, and changing or removing a value is a major one. A service that outgrows the chart ships its own.
 - **CI (`.github/workflows/chart.yml`):** on changes under `charts/`, it runs `helm lint --strict`, then `helm template` with each `charts/service/ci/*-values.yaml` piped to `kubeconform -strict`. It fails a PR that changes the chart without bumping `version`.
 - **Release:** on push to `main`, if the `Chart.yaml` version isn't in GHCR yet, a job with `packages: write` runs `helm package` and `helm push` to `oci://ghcr.io/my-insaeng/charts` with `GITHUB_TOKEN`.
+- **Signing:** the same job, with `id-token: write`, signs the pushed chart keylessly with cosign. Each service's OCIRepository verifies it with `verify.provider: cosign`, matching the GitHub Actions OIDC issuer and the insaeng-platform release workflow as the subject.
+- **README:** the runtime contract, the values, and an example `apps/<service>/` entry, in place of a deployed example.
 
 ### Service deployment (`insaeng-platform/apps/<service>/`)
 
 - `namespace.yaml`: the `<service>` namespace.
-- `ocirepository.yaml`: `oci://ghcr.io/my-insaeng/charts/service`, pinned by tag and digest, with the Helm layer selector the existing OCIRepositories use.
+- `ocirepository.yaml`: `oci://ghcr.io/my-insaeng/charts/service`, pinned by tag and digest, with the Helm layer selector the existing OCIRepositories use and cosign verification.
 - `helmrelease.yaml`: `chartRef` to that OCIRepository, and values for image, `existingSecret: <service>-env`, resources and replicas. The image tag and digest carry `$imagepolicy` markers.
 - `env.sops.yaml`: the `<service>-env` Secret, holding `DATABASE_URL` and any other secrets.
 - `image.yaml`: the ImageRepository and ImagePolicy (below).
@@ -94,6 +98,7 @@ The contract lives in a "Runtime contract" section of the canonical `ARCHITECTUR
 
 - The database side stays in `infrastructure/postgres/`, following the `auth` pattern: a managed role and `pg_hba` lines in `cluster.yaml`, a `<service>-db` basic-auth SOPS Secret, and `database-<service>.yaml`. A CNPG Database must live in the Cluster's namespace, and roles and `pg_hba` are fields of the Cluster, so they can't move into `apps/<service>/`.
 - CNPG generates its `-app` Secret, with a `uri` key, only for the cluster's bootstrap database, and in the `postgres` namespace, where a service pod can't reference it. So the chart has no database values. The service's own `<service>-env` Secret holds `DATABASE_URL=postgresql://<service>:<password>@postgres-rw.postgres.svc:5432/<service>`.
+- The password is therefore in two SOPS files, the role Secret and `<service>-env`. The owner accepted that for now, over adding a reflector or External Secrets.
 
 ### Image automation
 
@@ -101,11 +106,12 @@ The contract lives in a "Runtime contract" section of the canonical `ARCHITECTUR
 - **Per service:** an ImageRepository scans `ghcr.io/my-insaeng/<service>`, and an ImagePolicy picks the newest semver tag, with digest reflection on so the digest is pinned too, matching how insaeng-platform pins every image.
 - **Write-back:** one ImageUpdateAutomation in `flux-system` updates the `$imagepolicy` setters under `./apps` and pushes to `main`. The FluxInstance's own sync is anonymous HTTPS, so the automation uses a second GitRepository authenticated by an SSH deploy key with write access to insaeng-platform only, stored as a SOPS Secret.
 - **No cross-repo token:** a service release only pushes to its own GHCR package with its own `GITHUB_TOKEN`.
+- **Public packages:** service images and the chart are public, like their repos, so neither the kubelet nor the ImageRepository needs a pull secret. An image holds the same compiled code as its public repo, and configuration comes only from the Secret, so it carries no secrets. A service with a private repo would get a private image, a GHCR pull secret in its namespace and a `secretRef` on its ImageRepository; the chart already takes `imagePullSecrets`.
 - **Comments rule:** insaeng-platform's `CLAUDE.md` bans comments except tool directives, so `$imagepolicy` markers are added to its allowed list.
 
 ### Chart upgrades
 
-Each service pins its own chart version in its OCIRepository, so services move to a new chart one at a time. Dependabot doesn't read Flux OCIRepository refs, so the bump is a one-line PR per service, opened by hand or by a bot (see Open questions).
+Each service pins its own chart version in its OCIRepository, so services move to a new chart one at a time. Dependabot doesn't read Flux OCIRepository refs, so Renovate's Flux manager opens one bump PR per service. It is enabled only for `ghcr.io/my-insaeng/charts/service` under `apps/`, so it never competes with image automation or with Dependabot's Actions updates.
 
 ## Alternatives considered
 
@@ -117,25 +123,21 @@ Each service pins its own chart version in its OCIRepository, so services move t
 - **Service release workflows committing the new tag into insaeng-platform:** every service repo would hold a write token for the platform. Flux image automation needs one deploy key, in the platform only.
 - **A GitHub App instead of a deploy key for Flux pushes:** short-lived tokens, but an App, its key and its installation to manage for one repo. A deploy key is enough while `main` has no ruleset.
 - **Mapping the CNPG `-app` Secret to `DATABASE_URL` in the chart:** CNPG creates it only for the bootstrap database, in another namespace.
+- **The contract in the canonical `ARCHITECTURE.md` in insaeng-service-config:** the owner chose the chart README, next to the templates that rely on it.
+- **Private images with pull secrets:** a credential per namespace and per ImageRepository, for code that is already public.
+- **Bumping chart versions by hand:** easy to forget, so services drift behind the chart.
+- **A deployed example service (`apps/service-template/`):** it would run a template, with its own database, only to show the layout. The README example does that without a deployment.
 
 ## Ticket breakdown
 
 | Ticket | Repo | Scope | Size | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| T1 | service-config | "Runtime contract" section in the canonical `ARCHITECTURE.md` | ~60 lines / 1 file | service-template plan T9 | not filed |
-| T2 | platform | `charts/service/` from PR #24 with the changes above, `ci/` values files and a README linking the contract | ~250 lines / 8 files | T1 | not filed |
-| T3 | platform | Chart CI workflow: lint, template piped to kubeconform `-strict`, version-bump check | ~100 lines / 1 file | T2 | not filed |
-| T4 | platform | Chart release workflow: package and push a new version to `oci://ghcr.io/my-insaeng/charts` | ~80 lines / 1 file | T3 | not filed |
-| T5 | platform | Image automation: enable the two controllers in the FluxInstance, a write GitRepository with a SOPS deploy key, an ImageUpdateAutomation over `./apps`, and `$imagepolicy` markers allowed in `CLAUDE.md` | ~80 lines / 5 files | — | not filed |
-| T6 | platform | Example database for `service-template`: managed role, `pg_hba` lines, a SOPS basic-auth Secret and a Database in `infrastructure/postgres/` | ~40 lines / 4 files | — | not filed |
-| T7 | platform | Example `apps/service-template/` deploying the template image (namespace, OCIRepository, HelmRelease, env Secret, ImageRepository and ImagePolicy, kustomization) and `clusters/ash1/service-template.yaml` | ~150 lines / 8 files | T4, T5, T6, [service-template#15](https://github.com/my-insaeng/insaeng-service-template/issues/15) | not filed |
+| T1 | platform | `charts/service/` from PR #24 with the changes above, `ci/` values files, and a README with the runtime contract, the values and an example `apps/<service>/` entry | ~280 lines / 8 files | — | not filed |
+| T2 | platform | Chart CI workflow: lint, template piped to kubeconform `-strict`, version-bump check | ~100 lines / 1 file | T1 | not filed |
+| T3 | platform | Chart release workflow: package, push a new version to `oci://ghcr.io/my-insaeng/charts`, and sign it keylessly with cosign | ~100 lines / 1 file | T2 | not filed |
+| T4 | platform | Image automation: enable the two controllers in the FluxInstance, a write GitRepository with a SOPS deploy key, an ImageUpdateAutomation over `./apps`, and `$imagepolicy` markers allowed in `CLAUDE.md` | ~80 lines / 5 files | — | not filed |
+| T5 | platform | `renovate.json`: the Flux manager for `apps/**`, enabled only for `ghcr.io/my-insaeng/charts/service` | ~30 lines / 1 file | T3 | not filed |
 
 ## Open questions
 
-- **Contract location:** the owner confirms the canonical `ARCHITECTURE.md` in insaeng-service-config, or picks the chart README in insaeng-platform.
-- **Image visibility:** if service images are private, each namespace needs a GHCR pull secret, and each ImageRepository a `secretRef`. The owner decides.
-- **Chart bumps:** by hand, or Renovate's Flux manager, since Dependabot can't. The owner decides.
-- **Database password in two SOPS files:** the role Secret in `postgres` and `DATABASE_URL` in the service namespace repeat it. The owner decides whether that's acceptable or a reflector or External Secrets is worth adding.
-- **Signing:** whether to sign the chart and images with cosign and verify them in the OCIRepository and ImagePolicy. The owner decides.
 - **Protected `main`:** if insaeng-platform `main` gets a ruleset, the deploy key must be a bypass actor, or Flux pushes to a branch and opens PRs. The owner decides when the ruleset is added.
-- **Example service:** whether `apps/service-template/` stays as a canary after the first real service ships. The owner decides.
