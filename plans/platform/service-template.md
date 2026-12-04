@@ -1,4 +1,4 @@
-# Service foundation: shared config and service template
+# Service Template
 
 | | |
 | --- | --- |
@@ -9,7 +9,7 @@
 
 ## Problem statement
 
-Every new TypeScript service re-creates its own tooling, folder layout and database plumbing. That makes services inconsistent, and the first auth PRs mixed scaffolding, a database layer, a test harness and features into diffs of 800–1,300 hand-written lines that were too big to review. Before rebuilding auth or adding more services, insaeng needs one enforced service architecture and a template that new services start from, so that tickets stay small and single-purpose.
+Every new TypeScript service re-creates its own tooling, folder layout and database plumbing, so services drift apart and their first PRs mix scaffolding with features. insaeng needs one enforced service architecture, plus a template that new services start from, so every service begins from the same tested foundation.
 
 ## Goals
 
@@ -18,12 +18,10 @@ Every new TypeScript service re-creates its own tooling, folder layout and datab
 - A GitHub template repo produces a service whose CI passes unchanged. That service has config loading, a Hono server, Postgres with pure-SQL migrations, a `notes` reference feature, a container image, a Helm chart and a release workflow.
 - Schema changes are written as SQL, and migrations are generated from it, linted and drift-checked in CI.
 - One canonical `ARCHITECTURE.md` exists, and each service's `CLAUDE.md` points to it.
-- Each ticket stays within about 300 hand-written lines or 8 files, and CI warns when a PR goes over.
 
 ## Non-goals
 
 - Repo settings and branch protection as code; that plan was dropped for now.
-- Rebuilding auth on the template, and wiring `@insaeng/auth` into it.
 - A shared runtime package. Runtime code is copied from the template.
 - An ORM or query builder (Drizzle, Kysely).
 - Moving existing repos, such as the insaeng monorepo, onto the shared config.
@@ -68,7 +66,7 @@ flowchart LR
 - **`@insaeng/tsconfig`:** `base`, `node-service` and `library` presets: strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`.
 - **`@insaeng/eslint-config`:** an `insaeng()` flat-config factory: typescript-eslint `strictTypeChecked` and `stylisticTypeChecked`, Prettier compatibility, and eslint-plugin-boundaries layer rules (below).
 - **`@insaeng/check-layout`:** a CLI. Tests must mirror `src/`, apart from `tests/support/`. `src/` may contain only `domain/`, `data/`, `app/` and `main.ts`. Each `domain/<feature>/` may contain only `entity.ts`, `repo.ts` and `use-case.ts`.
-- **`ARCHITECTURE.md`:** the canonical description of the layers, the database flow, testing conventions, enforcement and the size budget.
+- **`ARCHITECTURE.md`:** the canonical description of the layers, the database flow, testing conventions and enforcement.
 
 ### Service layout
 
@@ -97,7 +95,7 @@ flowchart LR
 - A Helm chart skeleton: Deployment, Service, ServiceAccount, probes, and `envFrom` an existing Secret.
 - A release workflow: on tag `v*`, it publishes a multi-arch image to `ghcr.io/my-insaeng/<repo>` and the chart to `oci://ghcr.io/my-insaeng/charts`.
 - Repo docs: a short `ARCHITECTURE.md` linking to the canonical one, a `CLAUDE.md` with the code rules, and a README covering "Use this template".
-- CI: lint, typecheck, test, build, workflow-lint (actionlint and zizmor), db-check, an image smoke test, a chart check, and a warn-only PR-size job.
+- CI: lint, typecheck, test, build, workflow-lint (actionlint and zizmor), db-check, an image smoke test and a chart check.
 
 ## Alternatives considered
 
@@ -117,8 +115,8 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | T1 | org | Create `insaeng-service-config` and `insaeng-service-template` (public; the latter as a template repository) | no code | — | |
 | T2 | service-config | Scaffold the pnpm workspace: root scripts, `pnpm-workspace.yaml`, `.gitignore`, `.gitattributes` (lockfile marked generated), `.prettierrc` | ~80 lines / 6 files | T1 | |
-| T3 | service-config | CI (lint, typecheck, test, build, workflow-lint), Dependabot, and the warn-only PR-size job with a tested counter script | ~250 lines / 4 files | T2 | |
-| T4 | service-config | `CLAUDE.md`: no comments, exact pins, tests mirror src, size budget, changesets required | ~40 lines / 1 file | T2 | |
+| T3 | service-config | CI (lint, typecheck, test, build, workflow-lint) and Dependabot | ~150 lines / 2 files | T2 | |
+| T4 | service-config | `CLAUDE.md`: no comments, exact pins, tests mirror src, changesets required | ~40 lines / 1 file | T2 | |
 | T5 | service-config | `@insaeng/tsconfig` presets with compile tests against fixtures | ~150 lines / 7 files | T2 | |
 | T6 | service-config | `@insaeng/prettier-config`, also used by the repo itself | ~60 lines / 4 files | T2 | |
 | T7 | service-config | `@insaeng/eslint-config` base factory (strict type-checked, Prettier compatibility) with ESLint API tests | ~200 lines / 6 files | T2 | |
@@ -127,7 +125,7 @@ flowchart LR
 | T10 | service-config | Canonical `ARCHITECTURE.md` and a README link | ~200 lines / 2 files | T8, T9 | |
 | T11 | service-config | Changesets release workflow with npm trusted publishing and provenance, plus package `publishConfig` | ~120 lines / 7 files | T5, T6, T8, T9 | |
 | T12 | service-template | Scaffold the single-package service on the published `@insaeng/*` configs, with a placeholder `main.ts` and test | ~150 lines / 8 files | T1, T11 | |
-| T13 | service-template | CI (lint with `check-layout`, typecheck, test, build, workflow-lint, PR size) and Dependabot grouping `@insaeng/*` | ~180 lines / 2 files | T12 | |
+| T13 | service-template | CI (lint with `check-layout`, typecheck, test, build, workflow-lint) and Dependabot grouping `@insaeng/*` | ~150 lines / 2 files | T12 | |
 | T14 | service-template | `CLAUDE.md`, a short `ARCHITECTURE.md` linking the canonical one, and the README's "Use this template" steps | ~120 lines / 3 files | T10, T12 | |
 | T15 | service-template | `app/config.ts`: zod config loading with tests | ~100 lines / 2 files | T12 | |
 | T16 | service-template | `app/http/server.ts` and `serve.ts`: Hono with OpenAPI, `/healthz`, `/readyz`, problem+json, logging, start and stop | ~250 lines / 4 files | T15 | |
@@ -145,6 +143,5 @@ flowchart LR
 ## Open questions
 
 - Repo settings and branch protection for the two new repos, now that the governance plan is dropped. The owner decides whether to set them by hand or bring governance back.
-- When to start the auth-on-template plan, and how the old `@insaeng/auth` SDK design carries over. Owner.
 - Whether the insaeng monorepo's `scripts/check-test-layout.mjs` should move to `@insaeng/check-layout`. Owner.
 - Whether the `@insaeng` npm org is created under the owner's npm account or a shared one. Owner.
