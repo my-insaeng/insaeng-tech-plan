@@ -7,29 +7,29 @@
 | Created | YYYY-MM-DD |
 | Updated | YYYY-MM-DD |
 
-## Context
+## Problem statement
 
-<!-- What exists today and why this plan is needed now. -->
+<!-- One short paragraph: what is broken or missing today, who it affects and why it matters now. -->
 
 ## Goals
 
-<!-- The outcomes this plan commits to, each one checkable. -->
+<!-- A short bullet list of outcomes, each one checkable when the work is done. -->
 
 ## Non-goals
 
-<!-- What is deliberately out of scope, so reviewers don't ask for it. -->
+<!-- A short bullet list of related things this plan deliberately leaves out. -->
 
 ## Design
 
-<!-- How it works: components, data flow and interfaces, with only the detail reviewers need. -->
+<!-- Start with a system diagram (a mermaid block renders on GitHub), then cover components, data flow and interfaces in short subsections. -->
 
 ## Alternatives considered
 
-<!-- Other approaches and why each was rejected. -->
+<!-- One bullet per alternative: what it is, then why it was rejected. -->
 
 ## Ticket breakdown
 
-<!-- One row per ticket; keep each to about 300 hand-written lines or 8 files at most, and split bigger ones. -->
+<!-- One row per ticket in dependency order; keep each to about 300 hand-written lines or 8 files at most, and split bigger ones. -->
 
 | Ticket | Repo | Scope | Size | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
@@ -37,4 +37,4 @@
 
 ## Open questions
 
-<!-- Unresolved decisions, each with who decides. -->
+<!-- One bullet per unresolved decision, naming who decides it. -->
