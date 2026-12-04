@@ -47,15 +47,16 @@ flowchart LR
     kube["Kubernetes API<br/>App and Client resources"]
     pg[("CNPG postgres<br/>database auth")]
   end
-  browser -- "session cookie" --> traefik
-  traefik -- "GET /verify" --> auth
-  traefik -- "Bearer JWT" --> app
-  mobile -- "code + PKCE" --> auth
-  cli -- "device code" --> auth
-  mobile -- "Bearer JWT" --> traefik
-  cli -- "Bearer JWT" --> traefik
-  caller -- "client_credentials, private_key_jwt" --> auth
-  caller -- "Bearer JWT, in cluster" --> app
+  browser -- "(1) sign in" --> auth
+  browser -- "(2) session cookie" --> traefik
+  mobile -- "(1) code + PKCE" --> auth
+  mobile -- "(2) Bearer JWT" --> traefik
+  cli -- "(1) device code" --> auth
+  cli -- "(2) Bearer JWT" --> traefik
+  caller -- "(1) client_credentials, private_key_jwt" --> auth
+  caller -- "(2) Bearer JWT, in cluster" --> app
+  traefik -- "gate: GET /verify" --> auth
+  traefik -- "gate: Bearer JWT" --> app
   auth -- "sign in" --> google
   auth -- "poll, write status" --> kube
   auth --> pg
@@ -64,7 +65,7 @@ flowchart LR
 
 ### Pattern
 
-Auth is an OAuth 2.1 authorization server, and every app is a resource server that accepts only an access token for itself. Each client type uses its standard grant:
+Auth is an OAuth 2.1 authorization server, and every app is a resource server that accepts only an access token for itself. In the diagram, each client (1) gets a credential from auth with its standard grant, then (2) calls the app with it:
 
 | Client | How it gets a token | Credential it holds |
 | --- | --- | --- |
