@@ -9,7 +9,7 @@
 
 ## Problem statement
 
-Nothing on ash1 can be exposed publicly, because there is no sign-in or access control: the template's `notes` routes trust a placeholder `x-user-id` header. The first auth epic (insaeng-auth) was deleted on 2026-12-04 because its PRs were too large and it predated the shared service template, which now exists. Auth is re-planned from scratch on that template. It has to serve browser apps on `*.apps.jaewonyang.com`, the Flutter mobile app, CLIs and scripts, and services calling each other. Every service should declare per-route permissions in one ergonomic, consistent way.
+Nothing on ash1 can be exposed publicly, because there is no sign-in or access control. Auth is built as a service on the shared service template. It has to serve browser apps on `*.apps.jaewonyang.com`, the Flutter mobile app, CLIs and scripts, and services calling each other. Every service should declare per-route permissions in one ergonomic, consistent way.
 
 ## Goals
 
@@ -146,7 +146,7 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 
 ### Database
 
-- The `auth` role and database already exist on the `postgres` cluster (platform #27).
+- The `auth` role and database already exist on the `postgres` cluster.
 - better-auth's own migrator is never run. `pnpm auth:schema` runs the better-auth CLI against an empty throwaway Postgres 18 and writes `schema/better-auth.sql`, marked `linguist-generated`, and CI fails when it is stale. Every plugin ticket re-runs it.
 - From there the template flow applies: `pnpm db:diff`, a reviewed migration, Squawk, and node-pg-migrate at start.
 - Hand-written tables: `registry_app`, `registry_app_role`, `registry_client` and `grant`, whose principal is a user or a client.
@@ -156,13 +156,12 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 - `apps/auth/` follows the chart README: namespace, `auth-env` SOPS Secret, OCIRepository, HelmRelease with the ServiceAccount token mounted, and the image policy. It adds RBAC, a `letsencrypt-prod` Certificate and the IngressRoute.
 - `auth-env` holds `DATABASE_URL`, `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `BOOTSTRAP_ADMIN_EMAILS`. The non-secret `BASE_URL` and `COOKIE_DOMAIN` go in the chart's `env`.
 - `clusters/ash1/auth.yaml` depends on `postgres`, `cert-issuers`, `traefik` and `auth-crds`.
-- The new tickets supersede platform #28–#30, which are closed as not planned when the new tickets are filed.
 
 ## Alternatives considered
 
 - **Phantom tokens for every client:** opaque tokens everywhere, with the gate introspecting each request. Revocation would be immediate everywhere, but in-cluster service calls would hairpin through Traefik and every request would hit auth.
 - **Each web app as its own OIDC client:** the most standard setup, but every app carries sign-in code and session storage. The edge gate does that work once for all browser apps.
-- **Immediate revocation through an `authz_version` claim:** chosen in the first plan. It adds a cached check against auth to every app. Five-minute tokens, plus live checks at the gate, are enough.
+- **Immediate revocation through an `authz_version` claim:** it adds a cached check against auth to every app. Five-minute tokens, plus live checks at the gate, are enough.
 - **A self-hosted IdP (Zitadel, Pocket ID, Authelia, Keycloak), or hand-rolled OAuth on arctic and jose:** an IdP is a second system and reverses the no-IdP decision. Hand-rolling means the most security-critical custom code. better-auth covers every grant needed.
 - **A central app registry in auth's config:** every new app would edit two folders, a deleted app would stay registered, and the chart's env-only contract would carry a JSON blob. An `App` in the app's own folder is self-contained, and Flux prunes it.
 - **Registering apps on the admin page:** least code, but the registry would not be in Git.
@@ -205,7 +204,7 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 | T26 | auth-service | Admin page: grants, app and client sync status, and inert grants | ~280 lines / 6 files | T17, T25 | not filed |
 | T27 | platform | Deploy auth: `apps/auth/` per the chart README (ServiceAccount token on) and `clusters/ash1/auth.yaml` | ~200 lines / 7 files | T7, a `v*` image after T22 | not filed |
 | T28 | platform | Expose auth: ClusterRole and binding, Certificate, IngressRoute with a 404 on public `/verify` | ~150 lines / 5 files | T27 | not filed |
-| T29 | platform | `auth/forward-auth` middleware; close #28–#30 as superseded | ~60 lines / 2 files | T28 | not filed |
+| T29 | platform | `auth/forward-auth` middleware | ~60 lines / 2 files | T28 | not filed |
 | T30 | platform | First-party `Client` resources for the mobile app and the CLI in `apps/auth/clients/` | ~60 lines / 3 files | T27 | not filed |
 | T31 | platform | End-to-end proof in a scratch namespace with a temporary whoami app: gate redirects, 401 and 403, CSRF, bearer pass-through, code + PKCE and device flows by script, client credentials, revocation timing, and public `/verify` 404. Nothing committed; results on the issue | no code | T5, T23, T24, T29, T30 | not filed |
 
