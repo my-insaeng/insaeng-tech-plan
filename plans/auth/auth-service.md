@@ -132,7 +132,7 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 - **Why a package:** auth checks must not drift between services, so this is a deliberate exception to "no runtime kit" in [plans/platform/service-template.md](../platform/service-template.md). It is released with changesets like the config packages, and Dependabot carries fixes to every service.
 - **`verifyAccessToken`:** jose 6 `createRemoteJWKSet`, checking `typ`, `iss`, `aud` and `exp`.
 - **Layers:** each layer has one job.
-  - The HTTP layer (`app/`) authenticates and requires every route to declare its permission.
+  - The HTTP layer (`app/`) authenticates and requires every route to declare its permission. It receives only use cases bound in the composition root, never repos, so it can't skip a check. Lint bans `app/` imports of `*-repo.ts`.
   - Use cases make every authorization decision, once, with the resource when there is one. The same checks therefore apply to HTTP, queue, cron, webhook and MCP entry points.
   - Repos take the filters a use case derives, such as `{ ownerId }`, as plain data. They know nothing about callers or Cedar.
 - **Route declarations:** a route declares `security: [{ insaeng: ["notes:delete"] }]` in its OpenAPI definition. The scope documents the Cedar action for clients and agents.
@@ -140,9 +140,12 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
   - The app refuses to start if a route has no `security` entry. `security: []` makes a route public.
   - A `Forbidden` thrown by a use case becomes a problem+json 403.
 - **`@insaeng/auth/domain`:** a subpath with no runtime dependencies. It holds `Principal`, `Authorizer<Action, Resource>`, `Forbidden` and `assertCan(authorizer, caller, action, resource)`. The eslint config lets `domain/` import this subpath and nothing else from the package.
-- **Use-case checks:** a use case takes `caller: Principal` in its input and the `Authorizer` in its deps, then calls `assertCan(authorizer, caller, "notes:delete", { type: "Note", owner: note.ownerId })` after loading the note.
-  - The composition root builds one Cedar-backed authorizer for the whole service and passes it to every use case. Tests pass a fake.
-  - A list use case turns the caller into a repo filter, so authorization shapes the SQL and pagination stays correct.
+- **Use-case checks:** a use case takes `caller: Principal` in its input and the `Authorizer` in its deps. One Cedar-backed authorizer is built per service, and tests pass a fake.
+  - **Existing resource:** load it through the repo, check the stored attributes with `assertCan(authorizer, caller, "notes:delete", { type: "Note", owner: note.ownerId })`, then act. The decision never uses attributes the client sent.
+  - **Create:** nothing is loaded. The check uses the new resource's attributes, or its parent's.
+  - **List:** the use case turns the caller into a repo filter, so authorization shapes the SQL and pagination stays correct.
+  - **Not found vs forbidden:** a missing resource is a 404 before any check, and a denied read may also answer 404, so IDs can't be probed.
+  - **Race-sensitive actions:** load, check and write share one transaction with the row locked, when the outcome must not change in between.
 - **Cedar:** `@cedar-policy/cedar-wasm` 4.15.0, pinned exactly.
   - Each service keeps `authz/schema.cedarschema` and `authz/policies/*.cedar`, loaded and validated at start; a service with an invalid policy fails to start.
   - The principal is `User` or `Client`, with its roles as `Role` parents, and evaluation is in-process.
@@ -192,36 +195,38 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 | T5 | service-config | Hono middleware: token verify, `Principal` on the context, 401, startup refusal for routes without `security`, `Forbidden` as problem+json 403 | ~220 lines / 5 files | T3 | not filed |
 | T6 | service-config | `insaeng-auth types` command: action union and resource shapes from the Cedar schema into `src/domain/authz/authz-entity.ts`, with a `--check` mode for CI | ~200 lines / 5 files | T4 | not filed |
 | T7 | service-config | eslint config: `domain/` may import `@insaeng/auth/domain` and nothing else from the package, with fixture tests | ~80 lines / 3 files | T3 | not filed |
-| T8 | service-config | `clientCredentials()`: `private_key_jwt` assertion and a token cache | ~150 lines / 4 files | T2 | not filed |
-| T9 | service-template | Adopt `@insaeng/auth`: drop `x-user-id`; notes `authz/` (viewer, editor, owner-only delete) and generated types; routes declare `security`; use cases take `caller` and call `assertCan`; list filters by caller; bootstrap also deletes the notes policies and types | ~280 lines / 8 files | T5, T6, T7 | not filed |
-| T10 | platform | `App` and `Client` CRDs with status, in `infrastructure/auth-crds/`, plus a Flux Kustomization | ~200 lines / 4 files | — | not filed |
-| T11 | auth-service | `data/sources/better-auth/`: the instance on the pool, Google sign-in, the session cookie, and new config vars | ~200 lines / 5 files | T1 | not filed |
-| T12 | auth-service | `pnpm auth:schema` (CLI against a throwaway Postgres), the generated `schema/better-auth.sql`, its migration, and a CI staleness check | ~150 lines / 5 files | T11 | not filed |
-| T13 | auth-service | Mount `/api/auth/*` through the composition root, with a sign-in and session test | ~200 lines / 4 files | T12 | not filed |
-| T14 | auth-service | `/login`, `/account` (sign-out) and `/forbidden` pages, and the redirect allowlist | ~250 lines / 6 files | T13 | not filed |
-| T15 | auth-service | `admin` plugin and the `BOOTSTRAP_ADMIN_EMAILS` promotion | ~150 lines / 4 files | T13 | not filed |
-| T16 | auth-service | `domain/registry/`: App and Client entities, the registry port, and the sync use case (upsert, disable, conflicts, status), with fakes | ~280 lines / 7 files | T1 | not filed |
-| T17 | auth-service | `schema/registry.sql`, its migration, and `data/registry/repo.ts` | ~220 lines / 5 files | T16 | not filed |
-| T18 | auth-service | `data/sources/kubernetes/`: list `App` and `Client`, patch status; the 30-second poll in the composition root | ~250 lines / 6 files | T10, T17 | not filed |
-| T19 | auth-service | `domain/grants/`: grant, revoke, list, roles-for-principal, and inert grants | ~250 lines / 6 files | T16 | not filed |
-| T20 | auth-service | `schema/grants.sql`, its migration, and `data/grants/repo.ts` | ~200 lines / 5 files | T17, T19 | not filed |
-| T21 | auth-service | `jwt` plugin (EdDSA, JWKS, rotation), the `domain/tokens/` claims builder, and the minter port and adapter | ~250 lines / 6 files | T12 | not filed |
-| T22 | auth-service | `domain/gate/`: the `/verify` decision (App lookup, bearer or cookie, live roles, CSRF, redirects) | ~280 lines / 6 files | T19, T21 | not filed |
-| T23 | auth-service | `GET /verify` route, plus the session-lookup and bearer-verify adapters (via `@insaeng/auth`) | ~220 lines / 5 files | T2, T13, T20, T22 | not filed |
-| T24 | auth-service | `oauth-provider` plugin: resources from the registry, code + PKCE, refresh rotation, and `customAccessTokenClaims` through the claims builder | ~280 lines / 6 files | T20, T21 | not filed |
-| T25 | auth-service | Client sync into the provider: public first-party clients that skip consent, and service clients with `private_key_jwt` and Git-declared grants | ~250 lines / 6 files | T18, T24 | not filed |
-| T26 | auth-service | `deviceAuthorization` plugin on the provider, and the `/device` page | ~220 lines / 5 files | T24 | not filed |
-| T27 | auth-service | Revocation: sign-out, a ban and account deletion revoke refresh tokens | ~150 lines / 4 files | T15, T24 | not filed |
-| T28 | auth-service | Admin page: users and bans | ~250 lines / 5 files | T14, T15 | not filed |
-| T29 | auth-service | Admin page: grants, app and client sync status, and inert grants | ~280 lines / 6 files | T20, T28 | not filed |
-| T30 | platform | Deploy auth: `apps/auth/` per the chart README (ServiceAccount token on) and `clusters/ash1/auth.yaml` | ~200 lines / 7 files | T10, a `v*` image after T25 | not filed |
-| T31 | platform | Expose auth: ClusterRole and binding, Certificate, IngressRoute with a 404 on public `/verify` | ~150 lines / 5 files | T30 | not filed |
-| T32 | platform | `auth/forward-auth` middleware | ~60 lines / 2 files | T31 | not filed |
-| T33 | platform | First-party `Client` resources for the mobile app and the CLI in `apps/auth/clients/` | ~60 lines / 3 files | T30 | not filed |
-| T34 | platform | End-to-end proof in a scratch namespace with a temporary whoami app: gate redirects, 401 and 403, CSRF, bearer pass-through, code + PKCE and device flows by script, client credentials, revocation timing, and public `/verify` 404. Nothing committed; results on the issue | no code | T8, T26, T27, T32, T33 | not filed |
+| T8 | service-config | eslint config: `app/` may not import `*-repo.ts` from `domain/`, with fixture tests | ~60 lines / 2 files | — | not filed |
+| T9 | service-config | `clientCredentials()`: `private_key_jwt` assertion and a token cache | ~150 lines / 4 files | T2 | not filed |
+| T10 | service-template | Bind use cases in the composition root and pass routes only the bound use cases, never repos; lands before the template takes T8 | ~150 lines / 3 files | — | not filed |
+| T11 | service-template | Adopt `@insaeng/auth`: drop `x-user-id`; notes `authz/` (viewer, editor, owner-only delete) and generated types; routes declare `security`; use cases take `caller` and call `assertCan`; list filters by caller; bootstrap also deletes the notes policies and types | ~280 lines / 8 files | T5, T6, T7, T8, T10 | not filed |
+| T12 | platform | `App` and `Client` CRDs with status, in `infrastructure/auth-crds/`, plus a Flux Kustomization | ~200 lines / 4 files | — | not filed |
+| T13 | auth-service | `data/sources/better-auth/`: the instance on the pool, Google sign-in, the session cookie, and new config vars | ~200 lines / 5 files | T1 | not filed |
+| T14 | auth-service | `pnpm auth:schema` (CLI against a throwaway Postgres), the generated `schema/better-auth.sql`, its migration, and a CI staleness check | ~150 lines / 5 files | T13 | not filed |
+| T15 | auth-service | Mount `/api/auth/*` through the composition root, with a sign-in and session test | ~200 lines / 4 files | T14 | not filed |
+| T16 | auth-service | `/login`, `/account` (sign-out) and `/forbidden` pages, and the redirect allowlist | ~250 lines / 6 files | T15 | not filed |
+| T17 | auth-service | `admin` plugin and the `BOOTSTRAP_ADMIN_EMAILS` promotion | ~150 lines / 4 files | T15 | not filed |
+| T18 | auth-service | `domain/registry/`: App and Client entities, the registry port, and the sync use case (upsert, disable, conflicts, status), with fakes | ~280 lines / 7 files | T1 | not filed |
+| T19 | auth-service | `schema/registry.sql`, its migration, and `data/registry/repo.ts` | ~220 lines / 5 files | T18 | not filed |
+| T20 | auth-service | `data/sources/kubernetes/`: list `App` and `Client`, patch status; the 30-second poll in the composition root | ~250 lines / 6 files | T12, T19 | not filed |
+| T21 | auth-service | `domain/grants/`: grant, revoke, list, roles-for-principal, and inert grants | ~250 lines / 6 files | T18 | not filed |
+| T22 | auth-service | `schema/grants.sql`, its migration, and `data/grants/repo.ts` | ~200 lines / 5 files | T19, T21 | not filed |
+| T23 | auth-service | `jwt` plugin (EdDSA, JWKS, rotation), the `domain/tokens/` claims builder, and the minter port and adapter | ~250 lines / 6 files | T14 | not filed |
+| T24 | auth-service | `domain/gate/`: the `/verify` decision (App lookup, bearer or cookie, live roles, CSRF, redirects) | ~280 lines / 6 files | T21, T23 | not filed |
+| T25 | auth-service | `GET /verify` route, plus the session-lookup and bearer-verify adapters (via `@insaeng/auth`) | ~220 lines / 5 files | T2, T15, T22, T24 | not filed |
+| T26 | auth-service | `oauth-provider` plugin: resources from the registry, code + PKCE, refresh rotation, and `customAccessTokenClaims` through the claims builder | ~280 lines / 6 files | T22, T23 | not filed |
+| T27 | auth-service | Client sync into the provider: public first-party clients that skip consent, and service clients with `private_key_jwt` and Git-declared grants | ~250 lines / 6 files | T20, T26 | not filed |
+| T28 | auth-service | `deviceAuthorization` plugin on the provider, and the `/device` page | ~220 lines / 5 files | T26 | not filed |
+| T29 | auth-service | Revocation: sign-out, a ban and account deletion revoke refresh tokens | ~150 lines / 4 files | T17, T26 | not filed |
+| T30 | auth-service | Admin page: users and bans | ~250 lines / 5 files | T16, T17 | not filed |
+| T31 | auth-service | Admin page: grants, app and client sync status, and inert grants | ~280 lines / 6 files | T22, T30 | not filed |
+| T32 | platform | Deploy auth: `apps/auth/` per the chart README (ServiceAccount token on) and `clusters/ash1/auth.yaml` | ~200 lines / 7 files | T12, a `v*` image after T27 | not filed |
+| T33 | platform | Expose auth: ClusterRole and binding, Certificate, IngressRoute with a 404 on public `/verify` | ~150 lines / 5 files | T32 | not filed |
+| T34 | platform | `auth/forward-auth` middleware | ~60 lines / 2 files | T33 | not filed |
+| T35 | platform | First-party `Client` resources for the mobile app and the CLI in `apps/auth/clients/` | ~60 lines / 3 files | T32 | not filed |
+| T36 | platform | End-to-end proof in a scratch namespace with a temporary whoami app: gate redirects, 401 and 403, CSRF, bearer pass-through, code + PKCE and device flows by script, client credentials, revocation timing, and public `/verify` 404. Nothing committed; results on the issue | no code | T9, T28, T29, T34, T35 | not filed |
 
 ## Open questions
 
-- **Mobile redirect URI:** a claimed `https` App Link / Universal Link or a private-use scheme. The owner decides this in the mobile sign-in plan, and T33 uses the answer.
+- **Mobile redirect URI:** a claimed `https` App Link / Universal Link or a private-use scheme. The owner decides this in the mobile sign-in plan, and T35 uses the answer.
 - **Workload identity:** move service clients from `private_key_jwt` keys to ServiceAccount-token assertions once the WIMSE practice is final and better-auth accepts them. The owner revisits this then.
-- **better-auth fit:** T24 and T27 confirm on 1.7.29 that `customAccessTokenClaims` can see the requested resource, and that a ban revokes OAuth refresh tokens. If either is missing, that ticket stops and proposes a split.
+- **better-auth fit:** T26 and T29 confirm on 1.7.29 that `customAccessTokenClaims` can see the requested resource, and that a ban revokes OAuth refresh tokens. If either is missing, that ticket stops and proposes a split.
