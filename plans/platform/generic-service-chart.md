@@ -126,6 +126,7 @@ Each service pins its own chart version in its OCIRepository, so services move t
 - **The contract in the canonical `ARCHITECTURE.md` in insaeng-service-config:** the owner chose the chart README, next to the templates that rely on it.
 - **Private images with pull secrets:** a credential per namespace and per ImageRepository, for code that is already public.
 - **Bumping chart versions by hand:** easy to forget, so services drift behind the chart.
+- **Running Renovate ourselves, as a Flux CronJob or a scheduled Action, or installing the app with Terraform:** each adds a GitHub credential or infrastructure to maintain, just to bump one chart ref. The hosted Renovate app is installed on insaeng-platform only, and its configuration is already code in `renovate.json`.
 - **A deployed example service (`apps/service-template/`):** it would run a template, with its own database, only to show the layout. The README example does that without a deployment.
 
 ## Ticket breakdown
