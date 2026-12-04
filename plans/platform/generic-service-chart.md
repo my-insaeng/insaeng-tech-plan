@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | Status | `Draft` |
-| Repos | my-insaeng/insaeng-platform, my-insaeng/insaeng-infra |
+| Repos | my-insaeng/insaeng-platform |
 | Created | 2026-12-04 |
 | Updated | 2026-12-04 |
 
@@ -111,9 +111,7 @@ The contract lives in the chart README in insaeng-platform, next to the template
 
 ### Chart upgrades
 
-Each service pins its own chart version in its OCIRepository, so services move to a new chart one at a time. Dependabot doesn't read Flux OCIRepository refs, so Renovate's Flux manager opens one bump PR per service. It is enabled only for `ghcr.io/my-insaeng/charts/service` under `apps/`, so it never competes with image automation or with Dependabot's Actions updates.
-
-Renovate runs as the hosted GitHub app. GitHub has no API to create a third-party app's installation, so the owner installs it on the org once, for selected repositories only. After that, insaeng-infra's `stacks/foundation/github` Terraform stack owns which repos it covers, with a `github_app_installation_repositories` resource that lists only insaeng-platform.
+Each service pins its own chart version in its OCIRepository, so services move to a new chart one at a time. For now a chart bump is a one-line PR per service, made by hand. Dependabot doesn't read Flux OCIRepository refs.
 
 ## Alternatives considered
 
@@ -127,8 +125,7 @@ Renovate runs as the hosted GitHub app. GitHub has no API to create a third-part
 - **Mapping the CNPG `-app` Secret to `DATABASE_URL` in the chart:** CNPG creates it only for the bootstrap database, in another namespace.
 - **The contract in the canonical `ARCHITECTURE.md` in insaeng-service-config:** the owner chose the chart README, next to the templates that rely on it.
 - **Private images with pull secrets:** a credential per namespace and per ImageRepository, for code that is already public.
-- **Bumping chart versions by hand:** easy to forget, so services drift behind the chart.
-- **Running Renovate ourselves, as a Flux CronJob or a scheduled Action:** each adds a GitHub credential and a workload or workflow to keep upgraded, just to bump one chart ref. With the hosted app, only the first install is manual: its repo list is in Terraform and its configuration in `renovate.json`.
+- **Renovate's Flux manager for chart bumps:** the hosted app installed once on the org, with its repo list in insaeng-infra's `stacks/foundation/github` Terraform. The owner chose manual bumps for now. A self-hosted Renovate, as a Flux CronJob or a scheduled Action, would also need a stored GitHub credential.
 - **A deployed example service (`apps/service-template/`):** it would run a template, with its own database, only to show the layout. The README example does that without a deployment.
 
 ## Ticket breakdown
@@ -139,8 +136,6 @@ Renovate runs as the hosted GitHub app. GitHub has no API to create a third-part
 | T2 | platform | Chart CI workflow: lint, template piped to kubeconform `-strict`, version-bump check | ~100 lines / 1 file | T1 | not filed |
 | T3 | platform | Chart release workflow: package, push a new version to `oci://ghcr.io/my-insaeng/charts`, and sign it keylessly with cosign | ~100 lines / 1 file | T2 | not filed |
 | T4 | platform | Image automation: enable the two controllers in the FluxInstance, a write GitRepository with a SOPS deploy key, an ImageUpdateAutomation over `./apps`, and `$imagepolicy` markers allowed in `CLAUDE.md` | ~80 lines / 5 files | — | not filed |
-| T5 | infra | `stacks/foundation/github`: a `github_app_installation_repositories` resource limiting the Renovate installation to insaeng-platform | ~20 lines / 2 files | — | not filed |
-| T6 | platform | `renovate.json`: the Flux manager for `apps/**`, enabled only for `ghcr.io/my-insaeng/charts/service` | ~30 lines / 1 file | T3, T5 | not filed |
 
 ## Open questions
 
