@@ -5,7 +5,7 @@
 | Status | `Accepted` |
 | Repos | my-insaeng/insaeng-service-config, my-insaeng/insaeng-service-template |
 | Created | 2026-12-04 |
-| Updated | 2026-12-04 |
+| Updated | 2026-12-06 |
 
 ## Problem statement
 
@@ -78,12 +78,12 @@ flowchart LR
 - **`domain/<feature>/`:** pure code with no framework imports.
   - `entity.ts`: types and rules.
   - `repo.ts`: the port interface.
-  - `use-case.ts`: orchestration over the port.
+  - `use-case.ts`: orchestration over the port. Each use case is an interface with an `execute` method, implemented by a class in a sibling impl file.
 - **`data/`:** adapters, in two kinds.
-  - Data sources in `sources/<system>/`, one per external system such as Postgres or a third-party API. A source owns the connection and raw calls, parses with zod, and returns rows or response shapes, not domain types. Postgres is `sources/db/client.ts` (a `pg` Pool with zod-parsed rows) and `sources/db/migrate.ts` (runs migrations).
-  - Repo adapters in `<feature>/repo.ts`. Each implements the feature's port, chooses which sources to use, and maps to entities.
+  - Data sources in `sources/<system>/`, one per external system such as Postgres or a third-party API. A source owns the connection and raw calls, parses with zod, and returns rows or response shapes, not domain types. Postgres is a db source class that owns the `pg` Pool and offers zod-parsed queries, a readiness ping and close, plus a migration source that runs migrations.
+  - Repo adapters in `<feature>/repo.ts`. Each is a class implementing the feature's port, takes source interfaces, chooses which sources to use, and maps to entities.
 - **`app/`:** `config.ts` loads config with zod. `http/server.ts` builds the Hono app with OpenAPI, `/healthz`, `/readyz` and problem+json errors. `http/<feature>/routes.ts` maps HTTP to use cases.
-- **`main.ts`:** the composition root and the only file outside `data/` that imports it. It builds the data sources, runs the migrations, passes the sources into the repo adapters, the adapters into the use cases, and the use cases into `app/`. Wiring uses plain function injection: each use case is a factory taking a typed `deps` object. There is no DI container.
+- **`main.ts`:** the composition root and the only file outside `data/` that imports it. It builds the data sources, runs the migrations, passes the sources into the repo adapters, the adapters into the use cases, and the use cases into `app/`. Wiring is classes against interfaces: every source, repo, use case and app route, server, runner, config and command is a class implementing an interface, and every consumer is typed against the interface, never the class. Entities, schemas, middleware, error handlers and the composition root stay functions. The composition root calls `new`; there is no DI container. File and class names follow the Naming section of `ARCHITECTURE.md`.
 - **Import rules:** domain → domain, data → domain, app → domain, and main → everything, plus imports within `data/` and within `app/`. They are enforced in `pnpm lint`.
 - **Tests:** they live in `tests/` and run on Vitest. Domain tests use in-memory port fakes, and `data/` tests use a Testcontainers Postgres 18.
 - **Build and run:** `tsc` builds to `dist/`, which the image runs with `node dist/main.js`; `pnpm dev` uses `tsx watch`. Logs are structured JSON from pino.
@@ -125,7 +125,8 @@ flowchart LR
 - **A `check-layout` CLI and a test-mirror rule:** the ESLint boundaries rules already cover the folder layout, and mirroring tests isn't worth a package.
 - **Org rulesets, the Settings app, or Terraform for repo settings:** heavier than needed for now. The bootstrap script applies the settings once.
 - **A first-run workflow for bootstrapping, or no reference feature at all:** an explicit one-time script is simpler, and the example is still worth keeping.
-- **DI containers (Awilix, typed-inject, tsyringe, InversifyJS):** they add runtime magic, decorators or an unusual API. Plain function injection is enough.
+- **DI containers (Awilix, typed-inject, tsyringe, InversifyJS):** they add runtime magic, decorators or an unusual API. Constructor injection with `new` in the composition root is enough.
+- **Plain function injection (use cases as factories taking a `deps` object):** the first design, replaced on 2026-12-06 because classes against interfaces give every source, repo, use case and app piece one shape, and consumers depend only on interfaces.
 - **A bundler (tsdown, esbuild):** it saves only about 10–20 MB on a ~200 MB base image. node-pg-migrate's file loading, pino transports and pg's native path all need workarounds, and it adds a second toolchain next to `tsc`.
 - **Publishing straight from `main`, with each PR bumping its own versions:** no release PR to manage, but no batched releases. The owner chose the Version Packages PR.
 - **Opening the Version Packages PR with `GITHUB_TOKEN`:** it needs the org setting that lets Actions create pull requests, which stays off, and CI doesn't run on PRs it opens. A GitHub App token avoids both.
