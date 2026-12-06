@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | `Accepted` |
+| Status | `Done` |
 | Repos | my-insaeng/insaeng-service-config, my-insaeng/insaeng-service-template |
 | Created | 2026-12-04 |
 | Updated | 2026-12-06 |
@@ -41,10 +41,10 @@ flowchart LR
   npm[(npm @insaeng)]
   config -- changesets release --> npm
   subgraph template["insaeng-service-template"]
-    main["src/main.ts<br/>composition root"]
+    main["src/main.ts, dependencies.ts<br/>composition root"]
     app["app/<br/>config, http routes"]
-    domain["domain/feature/<br/>entity, repo, use-case"]
-    data["data/<br/>sources (db client, migrate), repo adapters"]
+    domain["domain/feature/<br/>entity, repo interface, use cases"]
+    data["data/<br/>sources (db, migrations), repo adapters"]
     schema["schema/*.sql"]
     migrations["migrations/*.sql"]
   end
@@ -70,22 +70,25 @@ flowchart LR
   - PRs opened with the App token trigger workflows, so CI runs on the release PR, and `check` and `workflow-lint` are required on `main`.
   - `changeset publish` runs `pnpm publish`, which uses npm trusted publishing (OIDC) with provenance. Each package's npm publishing access requires 2FA and disallows tokens.
 - **`@insaeng/tsconfig`:** `base`, `node-service` and `library` presets: strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `verbatimModuleSyntax`.
-- **`@insaeng/eslint-config`:** an `insaeng()` flat-config factory: typescript-eslint `strictTypeChecked` and `stylisticTypeChecked`, Prettier compatibility, and eslint-plugin-boundaries rules: the layer import rules (below), plus `no-unknown-files`. That rejects anything in `src/` outside `domain/`, `data/`, `app/` and `main.ts`, and anything in `domain/<feature>/` other than `entity.ts`, `repo.ts` and `use-case.ts`. In `domain/` it also bans framework and Node I/O imports and the globals `fetch`, `WebSocket` and `EventSource`, including through `globalThis` and `global`.
+- **`@insaeng/eslint-config`:** an `insaeng()` flat-config factory: typescript-eslint `strictTypeChecked` and `stylisticTypeChecked`, Prettier compatibility, and eslint-plugin-boundaries rules: the layer import rules (below), plus `no-unknown-files`. That rejects any file in `src/` that isn't one of the named kinds in its layer. Naming rules require each export to end with its kind (`…Source`, `…Repo`, `…UseCaseImpl`, `…Route` and so on), require classes against interfaces in the class kinds, and keep repo interface files to types; tests must mirror `src/`. In `domain/` it also bans framework and Node I/O imports and the globals `fetch`, `WebSocket` and `EventSource`, including through `globalThis` and `global`.
 - **`ARCHITECTURE.md`:** the canonical description of the layers, the database flow, testing conventions and enforcement.
 
 ### Service layout
 
-- **`domain/<feature>/`:** pure code with no framework imports.
-  - `entity.ts`: types and rules.
-  - `repo.ts`: the port interface.
-  - `use-case.ts`: orchestration over the port. Each use case is an interface with an `execute` method, implemented by a class in a sibling impl file.
+File and export names follow the Naming section of `ARCHITECTURE.md` in insaeng-service-config, and lint enforces them.
+
+- **`domain/<feature>/`:** pure code with no framework or I/O imports.
+  - `<feature>-entity.ts`: types, rules and error classes.
+  - `<feature>-repo.ts`: the repo interface, types only.
+  - `use-cases/<use-case>-use-case.ts`: the use case interface with an `execute` method, its input and output types, and the `…UseCaseImpl` class that implements it, taking repo and other use case interfaces.
 - **`data/`:** adapters, in two kinds.
-  - Data sources in `sources/<system>/`, one per external system such as Postgres or a third-party API. A source owns the connection and raw calls, parses with zod, and returns rows or response shapes, not domain types. Postgres is a db source class that owns the `pg` Pool and offers zod-parsed queries, a readiness ping and close, plus a migration source that runs migrations.
-  - Repo adapters in `<feature>/repo.ts`. Each is a class implementing the feature's port, takes source interfaces, chooses which sources to use, and maps to entities.
-- **`app/`:** `config.ts` loads config with zod. `http/server.ts` builds the Hono app with OpenAPI, `/healthz`, `/readyz` and problem+json errors. `http/<feature>/routes.ts` maps HTTP to use cases.
-- **`main.ts`:** the composition root and the only file outside `data/` that imports it. It builds the data sources, runs the migrations, passes the sources into the repo adapters, the adapters into the use cases, and the use cases into `app/`. Wiring is classes against interfaces: every source, repo, use case and app route, server, runner, config and command is a class implementing an interface, and every consumer is typed against the interface, never the class. Entities, schemas, middleware, error handlers and the composition root stay functions. The composition root calls `new`; there is no DI container. File and class names follow the Naming section of `ARCHITECTURE.md`.
+  - Data sources in `sources/<system>/<name>-source.ts`, one per external system such as Postgres or a third-party API. A source owns the connection and raw calls, parses with zod, and returns rows or response shapes, not domain types. Postgres is `PostgresDbSource`, which owns the `pg` Pool and offers zod-parsed queries, a readiness ping and close, plus `NodePgMigrationSource`, which runs migrations.
+  - Repo adapters in `<feature>/<feature>-repo.ts`, such as `PostgresNotesRepo`. Each implements the feature's repo interface, takes source interfaces, chooses which sources to use, and maps to entities.
+- **`app/`:** files named by kind. `app-config.ts` (`EnvAppConfig`) loads config with zod. `http/http-server.ts` (`HonoHttpServer`) builds the Hono app with OpenAPI, health routes and problem+json errors, mounting feature routes on a sub-app behind the `@insaeng/auth` middleware. `http/http-runner.ts` starts and stops it. `http/<feature>/<feature>-route.ts` (`NotesRoute`, implementing `HttpRoute`) maps HTTP to use case interfaces. Error handlers are functions built with `createProblemErrorHandler`.
+- **Composition root:** `dependencies.ts` builds everything with `new` (external clients, data sources, repo adapters, use cases, then the app), and `main.ts` loads config, runs the migrations and starts the server. They are the only files that import `data/` and the use case classes.
+- **Wiring:** classes against interfaces. Every source, repo, use case and app route, server, runner, config and command is a class implementing an interface, and every consumer is typed against the interface, never the class. Entities, schemas, middleware, error handlers and the composition root stay functions. There is no DI container.
 - **Import rules:** domain → domain, data → domain, app → domain, and main → everything, plus imports within `data/` and within `app/`. They are enforced in `pnpm lint`.
-- **Tests:** they live in `tests/` and run on Vitest. Domain tests use in-memory port fakes, and `data/` tests use a Testcontainers Postgres 18.
+- **Tests:** they live in `tests/` and run on Vitest. Domain tests use in-memory fakes of the repo interfaces, and `data/` tests use a Testcontainers Postgres 18.
 - **Build and run:** `tsc` builds to `dist/`, which the image runs with `node dist/main.js`; `pnpm dev` uses `tsx watch`. Logs are structured JSON from pino.
 
 ### Database
@@ -164,6 +167,8 @@ flowchart LR
 | T25 | service-template | Release workflow: multi-arch image to GHCR under `my-insaeng` on tag `v*`, with no chart | ~80 lines / 1 file | T23 | [service-template#15](https://github.com/my-insaeng/insaeng-service-template/issues/15) |
 | T26 | service-template | `pnpm bootstrap <name>`: rename the package, README and image references, delete the `notes` feature and its `main.ts` wiring, then delete itself; tested on a temp copy of the repo | ~250 lines / 4 files | T13, T22, T25 | [service-template#16](https://github.com/my-insaeng/insaeng-service-template/issues/16) |
 | T27 | service-template | Bootstrap repo settings: `.github/rulesets/main.json` and a step that applies it plus the default repo settings with `gh api`; tested against recorded API calls | ~200 lines / 4 files | T12, T26 | [service-template#17](https://github.com/my-insaeng/insaeng-service-template/issues/17) |
+
+The file names above are the ones the tickets were filed with. Later work renamed them and changed the wiring: the naming conventions ([service-config#43](https://github.com/my-insaeng/insaeng-service-config/issues/43)–[#45](https://github.com/my-insaeng/insaeng-service-config/issues/45), [service-template#44](https://github.com/my-insaeng/insaeng-service-template/issues/44)), classes against interfaces ([service-config#61](https://github.com/my-insaeng/insaeng-service-config/issues/61)–[#67](https://github.com/my-insaeng/insaeng-service-config/issues/67), [service-template#46](https://github.com/my-insaeng/insaeng-service-template/issues/46)–[#51](https://github.com/my-insaeng/insaeng-service-template/issues/51)) and `@insaeng/auth` in the notes example, from [plans/auth/auth-service.md](../auth/auth-service.md) ([service-template#41](https://github.com/my-insaeng/insaeng-service-template/issues/41), [#42](https://github.com/my-insaeng/insaeng-service-template/issues/42)).
 
 ## Open questions
 
