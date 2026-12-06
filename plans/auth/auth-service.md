@@ -5,7 +5,7 @@
 | Status | `Accepted` |
 | Repos | my-insaeng/insaeng-auth-service (new), my-insaeng/insaeng-service-config, my-insaeng/insaeng-service-template, my-insaeng/insaeng-platform |
 | Created | 2026-12-04 |
-| Updated | 2026-12-04 |
+| Updated | 2026-12-06 |
 
 ## Problem statement
 
@@ -130,18 +130,19 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 ### `@insaeng/auth` (insaeng-service-config)
 
 - **Why a package:** auth checks must not drift between services, so this is a deliberate exception to "no runtime kit" in [plans/platform/service-template.md](../platform/service-template.md). It is released with changesets like the config packages, and Dependabot carries fixes to every service.
-- **`verifyAccessToken`:** jose 6 `createRemoteJWKSet`, checking `typ`, `iss`, `aud` and `exp`.
+- **Shape:** the package follows the service layout and its classes-against-interfaces rule. Its composition root, `createAuth({ jwksUrl, issuer, audience, authzDir })`, returns the auth repo plus the `VerifyAccessTokenUseCase` and `AssertCanUseCase` interfaces, each with an `execute` method.
+- **Access-token verification:** jose 6 `createRemoteJWKSet`, checking `typ`, `iss`, `aud` and `exp`.
 - **Layers:** each layer has one job.
-  - The HTTP layer (`app/`) authenticates and requires every route to declare its permission. It receives only use cases bound in the composition root, never repos, so it can't skip a check. Lint bans `app/` imports of `*-repo.ts`.
+  - The HTTP layer (`app/`) authenticates and requires every route to declare its permission. It receives only use case interfaces built in the composition root, never repos, so it can't skip a check. Lint bans `app/` imports of `*-repo.ts`.
   - Use cases make every authorization decision, once, with the resource when there is one. The same checks therefore apply to HTTP, queue, cron, webhook and MCP entry points.
   - Repos take the filters a use case derives, such as `{ ownerId }`, as plain data. They know nothing about callers or Cedar.
 - **Route declarations:** a route declares `security: [{ insaeng: ["notes:delete"] }]` in its OpenAPI definition. The scope documents the Cedar action for clients and agents.
   - The middleware verifies the token, puts the `Principal` on the context, and answers 401 without one.
   - The app refuses to start if a route has no `security` entry. `security: []` makes a route public.
   - A `Forbidden` thrown by a use case becomes a problem+json 403.
-- **`@insaeng/auth/domain`:** a subpath with no runtime dependencies. It holds `Principal`, `Authorizer<Action, Resource>`, `Forbidden` and `assertCan(authorizer, caller, action, resource)`. The eslint config lets `domain/` import this subpath and nothing else from the package.
-- **Use-case checks:** a use case takes `caller: Principal` in its input and the `Authorizer` in its deps. One Cedar-backed authorizer is built per service, and tests pass a fake.
-  - **Existing resource:** load it through the repo, check the stored attributes with `assertCan(authorizer, caller, "notes:delete", { type: "Note", owner: note.ownerId })`, then act. The decision never uses attributes the client sent.
+- **`@insaeng/auth/domain`:** a subpath with no runtime dependencies. It holds `Principal`, `Forbidden`, `Unauthenticated` and the `AssertCanUseCase<Action, Resource>` and `VerifyAccessTokenUseCase` interfaces. The eslint config lets `domain/` import this subpath and nothing else from the package.
+- **Use-case checks:** a use case takes `caller: Principal` in its input, and its impl class takes an `AssertCanUseCase` in its constructor. One Cedar-backed instance is built per service, and tests pass a fake.
+  - **Existing resource:** load it through the repo, check the stored attributes with `assertCan.execute({ principal: caller, action: "notes:delete", resource: { type: "Note", owner: note.ownerId } })`, then act. The decision never uses attributes the client sent.
   - **Create:** nothing is loaded. The check uses the new resource's attributes, or its parent's.
   - **List:** the use case turns the caller into a repo filter, so authorization shapes the SQL and pagination stays correct.
   - **Not found vs forbidden:** a missing resource is a 404 before any check, and a denied read may also answer 404, so IDs can't be probed.
@@ -198,7 +199,7 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 | T8 | service-config | `insaeng-auth types` command: action union and resource shapes from the Cedar schema into `src/domain/authz/authz-entity.ts`, with a `--check` mode for CI | ~200 lines / 5 files | T6 | [service-config#32](https://github.com/my-insaeng/insaeng-service-config/issues/32) |
 | T9 | service-config | eslint config: `domain/` may import `@insaeng/auth/domain` and nothing else from the package, with fixture tests | ~80 lines / 3 files | T5 | [service-config#33](https://github.com/my-insaeng/insaeng-service-config/issues/33) |
 | T10 | service-config | `clientCredentials()`: `private_key_jwt` assertion and a token cache | ~150 lines / 4 files | T4 | [service-config#34](https://github.com/my-insaeng/insaeng-service-config/issues/34) |
-| T11 | service-template | Adopt `@insaeng/auth`: drop `x-user-id`; notes `authz/` (viewer, editor, owner-only delete) and generated types; routes declare `security`; use cases take `caller` and call `assertCan`; list filters by caller; bootstrap also deletes the notes policies and types | ~280 lines / 8 files | T1, T2, T7, T8, T9 | [service-template#42](https://github.com/my-insaeng/insaeng-service-template/issues/42) |
+| T11 | service-template | Adopt `@insaeng/auth`: drop `x-user-id`; notes `authz/` (viewer, editor, owner-only delete) and generated types; routes declare `security`; use cases take `caller` and call `assertCan`; list filters by caller; bootstrap also deletes the notes policies and types | ~280 lines / 8 files | T1, T2, T7, T8, T9; the class conversion (service-config#61–#67, service-template#46–#51) | [service-template#42](https://github.com/my-insaeng/insaeng-service-template/issues/42) |
 | T12 | platform | `App` and `Client` CRDs with status, in `infrastructure/auth-crds/`, plus a Flux Kustomization | ~200 lines / 4 files | — | [platform#47](https://github.com/my-insaeng/insaeng-platform/issues/47) |
 | T13 | auth-service | `data/sources/better-auth/`: the instance on the pool, Google sign-in, the session cookie, and new config vars | ~200 lines / 5 files | T3 | not filed |
 | T14 | auth-service | `pnpm auth:schema` (CLI against a throwaway Postgres), the generated `schema/better-auth.sql`, its migration, and a CI staleness check | ~150 lines / 5 files | T13 | not filed |
