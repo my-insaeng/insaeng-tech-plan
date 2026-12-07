@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | `Accepted` |
+| Status | `Draft` |
 | Repos | my-insaeng/insaeng-auth-service (new), my-insaeng/insaeng-service-config, my-insaeng/insaeng-service-template, my-insaeng/insaeng-platform |
 | Created | 2026-12-04 |
 | Updated | 2026-12-06 |
@@ -84,24 +84,22 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 
 ### Auth service (insaeng-auth-service)
 
-- **Base:** created from insaeng-service-template with `pnpm bootstrap`. It is deployed as `auth` and keeps the template's layout, database flow and runtime contract.
-- **better-auth 1.7.29**, pinned exactly, built in `data/sources/better-auth/` on the template's `pg` Pool, with these plugins:
-  - Google sign-in (`openid email profile`).
-  - The session cookie: `Domain=apps.jaewonyang.com`, HttpOnly, Secure, `SameSite=Lax`, 7 days rolling.
-  - `jwt`, for EdDSA signing and the JWKS.
-  - `@better-auth/oauth-provider`: code + PKCE (S256 only), rotating refresh tokens on `offline_access`, client credentials, `private_key_jwt`, and one resource per registered app.
-  - `deviceAuthorization`, wired to the OAuth provider so device codes yield access tokens.
+- **Base:** created from insaeng-service-template with `pnpm bootstrap` and deployed as `auth`. It keeps the template's layout, naming, classes-against-interfaces rule, database flow and runtime contract.
+- **better-auth 1.7.29** and `@better-auth/oauth-provider` 1.7.29, pinned exactly, built in one data source on the template's Postgres. A spike on 2026-12-06 confirmed each piece:
+  - Google sign-in, and the session cookie on `apps.jaewonyang.com` through `crossSubDomainCookies`: HttpOnly, Secure, `SameSite=Lax`, 7 days rolling.
+  - `jwt`: EdDSA keys in the database, an explicit `issuer`, and rotation with a grace period during which the JWKS keeps the old key.
+  - `oauthProvider`: code + PKCE (S256), rotating refresh tokens on `offline_access`, client credentials with `private_key_jwt`, and per-client resources. A token is a JWT (`typ: at+jwt`, EdDSA, 5 minutes) only when the request names one `resource`.
+  - `oauthDeviceAuthorization` from the provider package, not better-auth's own device plugin, so device codes yield the same JWTs.
   - `admin`, for the admin role and bans.
-- **Hexagonal fit:** better-auth is a data source like Postgres. The composition root passes its fetch handler, a plain `(Request) => Promise<Response>`, into `app/` to mount at `/api/auth/*`, so `app/` still imports only `domain/`.
-- **Domain features:**
-  - `registry`: App and Client entities, plus a sync use case that upserts, disables removed entries and reports conflicts.
-  - `grants`: grant, revoke, list, roles-for-principal, and inert grants (grants whose role the app no longer defines).
-  - `tokens`: the claims builder and a token-minter repo interface.
-  - `gate`: the `/verify` decision.
-- **Code shape:** the service follows the template and ARCHITECTURE.md in insaeng-service-config: classes against interfaces, `<feature>-repo.ts` repo interfaces and adapters, `use-cases/<use-case>-use-case.ts` holding each interface and its `…UseCaseImpl` class, and `data/sources/<system>/<name>-source.ts`.
-- **Users:** sign-up is open to any Google account and gives no access. `BOOTSTRAP_ADMIN_EMAILS` promotes verified emails to admin and never demotes. Admins grant user roles on the admin page; admin is not an app role.
-- **Pages:** server-rendered Hono JSX on the auth host: `/login`, `/device` (code entry), `/account` (sign-out, signed-in devices), `/forbidden` and `/admin` (users and bans, grants, app and client sync status, inert grants). The first-party clients skip consent. Redirects are allowed only to `https://` URLs under `.apps.jaewonyang.com`.
-- **Revocation:** sign-out, a ban and account deletion end the sessions and revoke the user's refresh tokens. The gate reads live sessions and grants on every request. A bearer token outlives a change by at most 5 minutes.
+  - A small server-only `insaeng` plugin, unreachable over HTTP. It signs gate tokens with `typ: at+jwt`, which better-auth's `signJWT` API can't set, and replaces a service client's public keys in place.
+- **Claims:** the provider's `extensions[].claims.accessToken` contributor sees the user, the client and the resource, and adds `roles`, `email` and `name` through the domain claims builder. `customAccessTokenClaims` doesn't see the client.
+- **Hexagonal fit:** better-auth is a data source. Its HTTP handler and the `.well-known` discovery metadata are public routes, at `/api/auth/*` and at the host root.
+- **Domain features:** `registry`, `grants`, `tokens`, `gate`, `users` (admin bootstrap, bans, the user list) and `devices` (a user's signed-in devices).
+- **Auth's own callers:** every person reaches auth through a browser, so its pages authenticate with the session cookie. A session middleware turns the better-auth session into a `Principal`, with `admin` as a role for admins. Use cases authorize through `@insaeng/auth` and Cedar like any other service, against auth's own `authz/` policies, and `createAuth` gets the local JWKS as `keys`. Auth has no bearer surface until an API client needs one.
+- **Users:** sign-up is open to any Google account and gives no access. `BOOTSTRAP_ADMIN_EMAILS` promotes verified emails to admin and never demotes. Admins grant roles on the admin page; admin is not an app role.
+- **Pages:** server-rendered Hono JSX: `/login`, `/device`, `/account` (profile, signed-in devices, sign-out), `/forbidden` and `/admin` (users and bans, grants, app and client sync status, inert grants). First-party clients skip consent. Redirects are allowed only to `https://` URLs under `.apps.jaewonyang.com`.
+- **Sign-in scope:** a mobile or CLI client requests every app it may use when it signs in, because a refresh can only narrow that list. A newly added app means signing in again.
+- **Revocation:** a ban ends the user's sessions, and a database hook revokes their OAuth refresh tokens, which the provider doesn't do itself. Deleting an account cascades. Sign-out ends only that browser session. The gate reads live sessions and grants on every request, and a bearer token outlives a change by at most 5 minutes.
 
 ### App and Client resources
 
@@ -110,7 +108,12 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 - **`Client`:** `type` is `public` (the mobile app and the CLI, in `apps/auth/clients/`) or `service` (in the caller's `apps/<service>/`).
   - A public client lists its `redirectUris`, its grant types and the apps it may request.
   - A service client holds its public `jwks` and its `grants`, a list of `{app, roles}`. A service's access is therefore reviewed in Git, and its private key lives only in its own `<service>-env` SOPS Secret.
-- **Sync:** auth lists both kinds every 30 seconds with `@kubernetes/client-node`, reconciles them into its tables and the OAuth provider, and writes `Ready`/`Conflict` conditions and the inert-grant count to each resource's status. A resource that Flux prunes is disabled, not deleted, so its grants come back if it returns.
+- **Sync:** every 30 seconds auth lists both kinds with `@kubernetes/client-node` and reconciles them into the OAuth provider's own tables, which serve as the registry.
+  - An App becomes a provider resource identified by `https://<host>`, with no trailing slash and a 5-minute token lifetime. Its roles go in auth's own `app_role` table.
+  - A Client becomes a provider client whose `client_id` is the Client's name, so services, the mobile app and the CLI can hard-code it. It is linked to the resources of the apps it may request. A service client's public keys change in place through the `insaeng` plugin, which keeps its tokens.
+  - A removed App or Client is disabled, never deleted, because deleting a client cascades to its tokens and consents. It comes back with its grants if it returns.
+  - Writes go through the provider's admin API as a system user with no sign-in method. `clientPrivileges` and `resourcePrivileges` allow only that user's id, and clients carry a fixed `clientReference` so no person owns them. Each write looks up first, then creates or updates.
+  - Auth writes `Ready`/`Conflict` conditions and the inert-grant count to each resource's status.
 - **Access:** auth's ServiceAccount token is mounted, and a ClusterRole lets it get and list both kinds and patch their status, nothing else. Local runs and tests use an in-memory registry behind the same repo interface.
 
 ### Edge gate
@@ -123,7 +126,7 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 - **`GET /verify`:**
   1. Find the App by `X-Forwarded-Host`. An unknown or disabled App gets 403.
   2. A bearer token must verify with this App as `aud`, and is then passed on unchanged.
-  3. A session cookie must belong to a live, unbanned user who holds at least one role on the App. A cookie-authenticated unsafe method must also pass the CSRF check: a matching `Origin`, or `Sec-Fetch-Site: same-origin`. The gate then mints a JWT.
+  3. A session cookie must belong to a live, unbanned user who holds at least one role on the App. A cookie-authenticated unsafe method must also pass the CSRF check: a matching `Origin`, or `Sec-Fetch-Site: same-origin`. The gate then mints a JWT with the `insaeng` plugin's signer.
   4. With no credential, HTML requests get a 302 to `/login` and everything else gets 401. With no role, HTML gets a 302 to `/forbidden` and everything else gets 403.
 - **Exposure:** the auth host's IngressRoute answers a public `/verify` with 404, because the chart exposes only one port.
 - **Cookie scope:** every `*.apps` app receives the session cookie, so only first-party apps may live under `*.apps`.
@@ -152,15 +155,15 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
   - Each service keeps `authz/schema.cedarschema` and `authz/policies/*.cedar`, loaded and validated at start; a service with an invalid policy fails to start.
   - The principal is `User` or `Client`, with its roles as `Role` parents, and evaluation is in-process.
 - **Typed actions:** the package's `insaeng-auth types` command generates `src/domain/authz/authz-entity.ts` from the Cedar schema: the union of actions and the resource shapes. A mistyped action or resource fails typecheck, and CI fails when the file is stale.
-- **`clientCredentials()`:** signs a `private_key_jwt` assertion and caches the token until shortly before it expires.
+- **Client credentials:** `ClientCredentialsOauthSource` on `@insaeng/auth/client` signs a `private_key_jwt` assertion and caches the token until shortly before it expires. The spike confirmed it against the provider unchanged.
 - **`testing`:** a local key, a JWKS and a token signer, so service tests need no auth server.
 
 ### Database
 
 - The `auth` role and database already exist on the `postgres` cluster.
-- better-auth's own migrator is never run. `pnpm auth:schema` runs the better-auth CLI against an empty throwaway Postgres 18 and writes `schema/better-auth.sql`, marked `linguist-generated`, and CI fails when it is stale. Every plugin ticket re-runs it.
+- better-auth's own migrator is never run. `pnpm auth:schema` runs the `auth` CLI (better-auth's CLI package since 1.5) against an empty throwaway Postgres 18 and writes `schema/better-auth.sql`, marked `linguist-generated`. CI fails when it is stale, and every plugin ticket re-runs it.
 - From there the template flow applies: `pnpm db:diff`, a reviewed migration, Squawk, and node-pg-migrate at start.
-- Hand-written tables: `registry_app`, `registry_app_role`, `registry_client` and `grant`, whose principal is a user or a client.
+- Hand-written tables: `app_role` (an app's roles) and `grant` (a user or client holding a role on an app). Apps and clients live in the provider's tables.
 
 ### Deployment (insaeng-platform)
 
@@ -185,6 +188,11 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 - **Checks in both the HTTP layer and the use cases:** the same action would be evaluated twice, once without a resource, so a policy on `resource.owner` would have to handle both.
 - **Checks in repos:** a repo doesn't know the caller's intent, and its methods are shared by use cases and system jobs that have no caller.
 - **A hand-written role check or OPA instead of Cedar:** the owner chose Cedar, with its typed schema and policies kept in each app's repo.
+- **Auth's own app and client tables:** since 1.7 the provider has resources, clients and client–resource links with an admin API, so a second copy would need its own sync.
+- **Deleting and re-creating a client to change its keys:** deleting cascades to its refresh tokens and consents.
+- **Bearer tokens for auth's own pages, or admin-role checks without Cedar:** every caller is a browser session today, and checks outside Cedar would make auth the one service that authorizes differently.
+- **Sign-out revoking every refresh token:** it would also sign the user out of the mobile app and CLIs. A ban does that.
+- **better-auth's own `deviceAuthorization` plugin:** it issues better-auth sessions, not access tokens for an app.
 
 ## Ticket breakdown
 
@@ -192,7 +200,6 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 | --- | --- | --- | --- | --- | --- |
 | T1 | service-template | Bind use cases in the composition root and pass routes only the bound use cases, never repos | ~150 lines / 3 files | — | [service-template#41](https://github.com/my-insaeng/insaeng-service-template/issues/41) |
 | T2 | service-config | eslint config: `app/` may not import `*-repo.ts` from `domain/`, with fixture tests | ~60 lines / 2 files | T1 | [service-config#27](https://github.com/my-insaeng/insaeng-service-config/issues/27) |
-| T3 | auth-service | Create `insaeng-auth-service` from the template (public) and run `pnpm bootstrap auth-service` | bootstrap diff | T1, [service-template#17](https://github.com/my-insaeng/insaeng-service-template/issues/17) | not filed |
 | T4 | service-config | `@insaeng/auth` package: `verifyAccessToken` (jose, `typ`/`iss`/`aud`) and `testing` helpers (local key, JWKS, signer) | ~250 lines / 7 files | — | [service-config#28](https://github.com/my-insaeng/insaeng-service-config/issues/28) |
 | T5 | service-config | `@insaeng/auth/domain` subpath with no runtime dependencies: `Principal`, `Forbidden`, `Unauthenticated` and the use case interfaces (now `AssertCanUseCase` and `VerifyAccessTokenUseCase`) | ~120 lines / 4 files | T4 | [service-config#29](https://github.com/my-insaeng/insaeng-service-config/issues/29) |
 | T6 | service-config | Cedar-backed authorization: load and validate `authz/` at start, principal entities from claims, in-process evaluation; split into the Cedar source and its wiring into the auth repo and `createAuth` | ~280 lines / 7 files | T5 | [service-config#30](https://github.com/my-insaeng/insaeng-service-config/issues/30), [#50](https://github.com/my-insaeng/insaeng-service-config/issues/50) |
@@ -202,30 +209,58 @@ Apps never see a cookie or a refresh token, and they verify the same JWT whichev
 | T10 | service-config | Client credentials (now `ClientCredentialsOauthSource` on `./client`): `private_key_jwt` assertion and a token cache | ~150 lines / 4 files | T4 | [service-config#34](https://github.com/my-insaeng/insaeng-service-config/issues/34) |
 | T11 | service-template | Adopt `@insaeng/auth`: drop `x-user-id`; notes `authz/` (viewer, editor, owner-only delete) and generated types; routes declare `security`; use cases take `caller` and an `AssertCanUseCase`; list filters by caller; bootstrap also resets the policies and types; shipped as stacked PRs #58–#61 | ~280 lines / 8 files | T1, T2, T7, T8, T9; the class conversion (service-config#61–#67, service-template#46–#51) | [service-template#42](https://github.com/my-insaeng/insaeng-service-template/issues/42) |
 | T12 | platform | `App` and `Client` CRDs with status, in `infrastructure/auth-crds/`, plus a Flux Kustomization | ~200 lines / 4 files | — | [platform#47](https://github.com/my-insaeng/insaeng-platform/issues/47) |
-| T13 | auth-service | `data/sources/better-auth/better-auth-source.ts`: the instance on the pool, Google sign-in, the session cookie, and new config vars | ~200 lines / 5 files | T3 | not filed |
-| T14 | auth-service | `pnpm auth:schema` (CLI against a throwaway Postgres), the generated `schema/better-auth.sql`, its migration, and a CI staleness check | ~150 lines / 5 files | T13 | not filed |
-| T15 | auth-service | Mount `/api/auth/*` through the composition root, with a sign-in and session test | ~200 lines / 4 files | T14 | not filed |
-| T16 | auth-service | `/login`, `/account` (sign-out) and `/forbidden` pages, and the redirect allowlist | ~250 lines / 6 files | T15 | not filed |
-| T17 | auth-service | `admin` plugin and the `BOOTSTRAP_ADMIN_EMAILS` promotion | ~150 lines / 4 files | T15 | not filed |
-| T18 | auth-service | `domain/registry/`: App and Client entities, the registry repo interface, and the sync use case (upsert, disable, conflicts, status), with fakes | ~280 lines / 7 files | T3 | not filed |
-| T19 | auth-service | `schema/registry.sql`, its migration, and `data/registry/registry-repo.ts` | ~220 lines / 5 files | T18 | not filed |
-| T20 | auth-service | `data/sources/kubernetes/`: list `App` and `Client`, patch status; the 30-second poll in the composition root | ~250 lines / 6 files | T12, T19 | not filed |
-| T21 | auth-service | `domain/grants/`: grant, revoke, list, roles-for-principal, and inert grants | ~250 lines / 6 files | T18 | not filed |
-| T22 | auth-service | `schema/grants.sql`, its migration, and `data/grants/grants-repo.ts` | ~200 lines / 5 files | T19, T21 | not filed |
-| T23 | auth-service | `jwt` plugin (EdDSA, JWKS, rotation), the `domain/tokens/` claims builder, and the minter repo interface and its adapter | ~250 lines / 6 files | T14 | not filed |
-| T24 | auth-service | `domain/gate/`: the `/verify` decision (App lookup, bearer or cookie, live roles, CSRF, redirects) | ~280 lines / 6 files | T21, T23 | not filed |
-| T25 | auth-service | `GET /verify` route, plus the session-lookup and bearer-verify adapters (via `@insaeng/auth`) | ~220 lines / 5 files | T4, T15, T22, T24 | not filed |
-| T26 | auth-service | `oauth-provider` plugin: resources from the registry, code + PKCE, refresh rotation, and `customAccessTokenClaims` through the claims builder | ~280 lines / 6 files | T22, T23 | not filed |
-| T27 | auth-service | Client sync into the provider: public first-party clients that skip consent, and service clients with `private_key_jwt` and Git-declared grants | ~250 lines / 6 files | T20, T26 | not filed |
-| T28 | auth-service | `deviceAuthorization` plugin on the provider, and the `/device` page | ~220 lines / 5 files | T26 | not filed |
-| T29 | auth-service | Revocation: sign-out, a ban and account deletion revoke refresh tokens | ~150 lines / 4 files | T17, T26 | not filed |
-| T30 | auth-service | Admin page: users and bans | ~250 lines / 5 files | T16, T17 | not filed |
-| T31 | auth-service | Admin page: grants, app and client sync status, and inert grants | ~280 lines / 6 files | T22, T30 | not filed |
-| T32 | platform | Deploy auth: `apps/auth/` per the chart README (ServiceAccount token on) and `clusters/ash1/auth.yaml` | ~200 lines / 7 files | T12, a `v*` image after T27 | not filed |
-| T33 | platform | Expose auth: ClusterRole and binding, Certificate, IngressRoute with a 404 on public `/verify` | ~150 lines / 5 files | T32 | not filed |
-| T34 | platform | `auth/forward-auth` middleware | ~60 lines / 2 files | T33 | not filed |
-| T35 | platform | First-party `Client` resources for the mobile app and the CLI in `apps/auth/clients/` | ~60 lines / 3 files | T32 | not filed |
-| T36 | platform | End-to-end proof in a scratch namespace with a temporary whoami app: gate redirects, 401 and 403, CSRF, bearer pass-through, code + PKCE and device flows by script, client credentials, revocation timing, and public `/verify` 404. Nothing committed; results on the issue | no code | T10, T28, T29, T34, T35 | not filed |
+| T13 | service-config | eslint config and tsconfig: a `page` app kind for `<name>-page.tsx` (Hono JSX components, exports ending `Page`), `.tsx` in the layout, naming and mirrored-test rules | ~200 lines / 6 files | — | not filed |
+| T14 | service-config | eslint config: a class-only `job` app kind (`<name>-job.ts`, classes ending `Job`) | ~100 lines / 4 files | — | not filed |
+| T15 | service-template | HTTP server: public routes mounted outside authentication (health moves there), including handlers that aren't OpenAPI routes | ~150 lines / 4 files | — | not filed |
+| T16 | service-template | HTTP server: the composition root chooses the authentication middleware, so a service can replace bearer tokens | ~120 lines / 4 files | T15 | not filed |
+| T17 | auth-service | Create `insaeng-auth-service` from the template (public) and run `pnpm bootstrap auth-service`, by hand. Replaces the old T3 | bootstrap diff | T15, T16 | not filed |
+| T18 | auth-service | Adopt the page and job kinds: bump `@insaeng/eslint-config`, enable Hono JSX in tsconfig | ~40 lines / 3 files | T13, T14, T17 | not filed |
+| T19 | auth-service | `authz/`: auth's own Cedar schema and admin policies (users, grants, registry, own account) and the generated types | ~120 lines / 4 files | T17 | not filed |
+| T20 | auth-service | Data: the better-auth source with Google, the cross-subdomain cookie, `admin` and `jwt` (EdDSA, explicit issuer, rotation) | ~200 lines / 3 files | T17 | not filed |
+| T21 | auth-service | `pnpm auth:schema` (the `auth` CLI against a throwaway Postgres), the generated `schema/better-auth.sql`, its migration and a CI staleness check | ~150 lines / 5 files | T20 | not filed |
+| T22 | auth-service | App: `/api/auth/*` and the discovery metadata as public routes, with the new config vars | ~180 lines / 5 files | T21 | not filed |
+| T23 | auth-service | App: the session middleware (better-auth session to `Principal`) as the server's authentication, and `createAuth` with the local JWKS | ~200 lines / 5 files | T19, T22 | not filed |
+| T24 | auth-service | Domain: the post-sign-in redirect rule (`https://` under `.apps` only) | ~100 lines / 3 files | T17 | not filed |
+| T25 | auth-service | App: `/login` and `/forbidden` pages | ~200 lines / 5 files | T18, T22, T24 | not filed |
+| T26 | auth-service | App: `/account` page with profile and sign-out | ~150 lines / 3 files | T23, T25 | not filed |
+| T27 | auth-service | Domain `users`: the users repo interface and the bootstrap-admin use case (promote, never demote) | ~150 lines / 4 files | T17 | not filed |
+| T28 | auth-service | Data: the users repo over better-auth (find, set role, ban, list) | ~200 lines / 3 files | T20, T27 | not filed |
+| T29 | auth-service | App: run bootstrap-admin at start from `BOOTSTRAP_ADMIN_EMAILS` | ~80 lines / 3 files | T22, T28 | not filed |
+| T30 | auth-service | Data: the `oauthProvider` plugin (code + PKCE, refresh rotation, client credentials with `private_key_jwt`, per-client resources, 5-minute tokens, system-only privileges, fixed `clientReference`, chosen client ids) and a schema re-run | ~220 lines / 4 files | T21 | not filed |
+| T31 | auth-service | Data: the provider's `oauthDeviceAuthorization` plugin and a schema re-run | ~100 lines / 3 files | T30 | not filed |
+| T32 | auth-service | Data: a ban revokes the user's OAuth refresh tokens (database hook) | ~80 lines / 3 files | T30 | not filed |
+| T33 | auth-service | Domain `registry`: App and Client entities, and the declared-registry and registry-store repo interfaces | ~150 lines / 4 files | T17 | not filed |
+| T34 | auth-service | Domain `registry`: the sync use case (create or update, disable removed, conflicts, status results) | ~250 lines / 2 files | T33 | not filed |
+| T35 | auth-service | Data: the server-only `insaeng` plugin with the system user's session and the client-keys endpoint | ~150 lines / 4 files | T30 | not filed |
+| T36 | auth-service | Data: `schema/app-role.sql`, its migration, and the roles part of the registry store | ~180 lines / 5 files | T33 | not filed |
+| T37 | auth-service | Data: the registry store over the provider admin API (resources, clients, links, chosen client ids, disable not delete) | ~250 lines / 3 files | T35, T36 | not filed |
+| T38 | auth-service | Data: the Kubernetes source (list `App` and `Client`, patch status) | ~180 lines / 3 files | T12, T17 | not filed |
+| T39 | auth-service | Data: the declared-registry repo over the Kubernetes source (map resources, write status) | ~150 lines / 3 files | T33, T38 | not filed |
+| T40 | auth-service | App: the registry sync job and its 30-second runner | ~150 lines / 5 files | T18, T34, T37, T39 | not filed |
+| T41 | auth-service | Domain `grants`: entities, the grants repo interface, roles-for-principal and inert grants | ~200 lines / 5 files | T33 | not filed |
+| T42 | auth-service | Domain `grants`: grant, revoke and list use cases with Cedar checks | ~200 lines / 4 files | T19, T41 | not filed |
+| T43 | auth-service | Data: `schema/grant.sql`, its migration, and the grants repo | ~200 lines / 5 files | T36, T41 | not filed |
+| T44 | auth-service | Domain `tokens`: the claims builder and the token-minter repo interface | ~150 lines / 4 files | T41 | not filed |
+| T45 | auth-service | Data: the provider's access-token claims contributor (per-app `roles`, `email`, `name`) through the claims builder | ~150 lines / 3 files | T30, T43, T44 | not filed |
+| T46 | auth-service | Data: the gate token minter on the `insaeng` plugin's `at+jwt` signer | ~120 lines / 3 files | T35, T44 | not filed |
+| T47 | auth-service | Domain `gate`: credential resolution (a bearer token for this App, or a live unbanned session with roles) and its repo interfaces | ~220 lines / 4 files | T33, T41 | not filed |
+| T48 | auth-service | Domain `gate`: the `/verify` decision (CSRF, HTML and API outcomes, minting) | ~220 lines / 3 files | T44, T47 | not filed |
+| T49 | auth-service | Data: the session-lookup and bearer-verify adapters | ~150 lines / 4 files | T20, T47 | not filed |
+| T50 | auth-service | App: the public `GET /verify` route | ~150 lines / 4 files | T22, T46, T48, T49 | not filed |
+| T51 | auth-service | App: `/device` page (code entry and approval) | ~200 lines / 4 files | T25, T31 | not filed |
+| T52 | auth-service | Domain `devices`: list and revoke a user's signed-in devices | ~150 lines / 4 files | T27 | not filed |
+| T53 | auth-service | Data: the devices repo over the provider's refresh tokens | ~150 lines / 3 files | T30, T52 | not filed |
+| T54 | auth-service | App: signed-in devices on `/account` | ~150 lines / 3 files | T26, T53 | not filed |
+| T55 | auth-service | Domain `users`: admin use cases (list users, ban, unban) with Cedar checks | ~200 lines / 4 files | T19, T27 | not filed |
+| T56 | auth-service | App: admin users page | ~250 lines / 4 files | T25, T28, T55 | not filed |
+| T57 | auth-service | App: admin grants page | ~250 lines / 4 files | T42, T43, T56 | not filed |
+| T58 | auth-service | Domain `registry`: read use cases for sync status and inert grants | ~150 lines / 4 files | T34, T41 | not filed |
+| T59 | auth-service | App: admin registry page | ~200 lines / 4 files | T56, T58 | not filed |
+| T60 | platform | Deploy auth: `apps/auth/` per the chart README (ServiceAccount token on) and `clusters/ash1/auth.yaml` | ~200 lines / 7 files | T12, a `v*` image after T50 and T51 | not filed |
+| T61 | platform | Expose auth: ClusterRole and binding, Certificate, IngressRoute with a 404 on public `/verify` | ~150 lines / 5 files | T60 | not filed |
+| T62 | platform | `auth/forward-auth` middleware | ~60 lines / 2 files | T61 | not filed |
+| T63 | platform | First-party `Client` resources for the mobile app and the CLI in `apps/auth/clients/` | ~60 lines / 3 files | T60 | not filed |
+| T64 | platform | End-to-end proof in a scratch namespace with a temporary whoami app: gate redirects, 401 and 403, CSRF, bearer pass-through, code + PKCE and device flows by script, client credentials, ban revocation timing, and public `/verify` 404. Nothing committed; results on the issue | no code | T10, T32, T51, T62, T63 | not filed |
 
 Filed during implementation, outside this breakdown:
 
@@ -234,6 +269,5 @@ Filed during implementation, outside this breakdown:
 
 ## Open questions
 
-- **Mobile redirect URI:** a claimed `https` App Link / Universal Link or a private-use scheme. The owner decides this in the mobile sign-in plan, and T35 uses the answer.
+- **Mobile redirect URI:** a claimed `https` App Link / Universal Link or a private-use scheme. The owner decides this in the mobile sign-in plan, and T63 uses the answer.
 - **Workload identity:** move service clients from `private_key_jwt` keys to ServiceAccount-token assertions once the WIMSE practice is final and better-auth accepts them. The owner revisits this then.
-- **better-auth fit:** T26 and T29 confirm on 1.7.29 that `customAccessTokenClaims` can see the requested resource, and that a ban revokes OAuth refresh tokens. If either is missing, that ticket stops and proposes a split.
